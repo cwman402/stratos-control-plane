@@ -1,0 +1,54 @@
+# Example: rebuild a Stratos build pipeline from GitHub Actions.
+#
+# Copy this file to .github/workflows/stratos-deploy.yml in your application
+# repository and add two repository secrets (Settings -> Secrets and variables
+# -> Actions):
+#
+#   STRATOS_WEBHOOK_URL    https://stratos.example.com/api/hooks/github/<build-id>
+#   STRATOS_WEBHOOK_TOKEN  the build's webhook secret (shown once when the build
+#                          is created, or after Rotate webhook secret)
+#
+# Stratos clones the repository, runs `docker build`, tags
+# `stratos/<build-name>:vN`, and optionally deploys the linked blueprint as a
+# new versioned subsystem. This workflow is useful when you want an explicit CI
+# gate before Stratos builds, or when Stratos is not reachable from GitHub's
+# webhook servers (for example a tailnet-only Stratos reached by a runner).
+#
+# If Stratos is publicly reachable you can instead add a repository webhook
+# directly in GitHub (Settings -> Webhooks): Payload URL = the same URL,
+# Content type = application/json, Secret = the webhook secret, event = push.
+# Stratos verifies X-Hub-Signature-256 in that case.
+
+name: Trigger Stratos build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Queue build in Stratos
+        env:
+          STRATOS_WEBHOOK_URL: ${{ secrets.STRATOS_WEBHOOK_URL }}
+          STRATOS_WEBHOOK_TOKEN: ${{ secrets.STRATOS_WEBHOOK_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$STRATOS_WEBHOOK_URL" || { echo "STRATOS_WEBHOOK_URL is not set"; exit 1; }
+          test -n "$STRATOS_WEBHOOK_TOKEN" || { echo "STRATOS_WEBHOOK_TOKEN is not set"; exit 1; }
+          curl --fail-with-body --silent --show-error \
+            -X POST "$STRATOS_WEBHOOK_URL" \
+            -H "X-Stratos-Token: $STRATOS_WEBHOOK_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"ref\":\"refs/heads/${GITHUB_REF_NAME}\",\"after\":\"${GITHUB_SHA}\"}"
+
+      # The webhook queues the build and returns immediately. Build logs,
+      # history and the linked deployment are visible on the Stratos Builds page.
+      # To wait for the result from CI instead, call the API:
+      #
+      #   POST /api/auth/login        (cookie session; keep the cookie jar)
+      #   GET  /api/builds/<id>       (status becomes succeeded / failed)
+      #
+      # or use the bundled CLI / MCP server: `cli/stratos build <name> --watch`.

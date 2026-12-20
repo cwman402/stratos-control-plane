@@ -27,6 +27,7 @@
 
   const state = {
     user: null,
+    providers: { github_oauth: false },
     route: 'overview',
     nodes: {},
     overview: null,
@@ -1026,6 +1027,7 @@
     return [
       { group: 'Navigate', label: 'Overview', icon: 'layout-dashboard', run: () => S.go('overview') },
       { group: 'Navigate', label: 'Blueprints & deployments', icon: 'blocks', run: () => S.go('blueprints') },
+      { group: 'Navigate', label: 'Git builds & pipelines', icon: 'workflow', run: () => S.go('builds') },
       { group: 'Navigate', label: 'Subsystems', icon: 'layers', run: () => S.go('subsystems') },
       { group: 'Navigate', label: 'Instances', icon: 'box', run: () => S.go('instances') },
       { group: 'Navigate', label: 'Services & gateway', icon: 'globe', run: () => S.go('services') },
@@ -1033,6 +1035,8 @@
       { group: 'Navigate', label: 'Health checks & alerts', icon: 'shield-check', run: () => S.go('health') },
       { group: 'Navigate', label: 'Scheduler & backups', icon: 'clock', run: () => S.go('scheduler') },
       { group: 'Navigate', label: 'Secrets vault', icon: 'key-round', run: () => S.go('secrets') },
+      { group: 'Navigate', label: 'Access, SSO & remote', icon: 'lock', run: () => S.go('access') },
+      { group: 'Navigate', label: 'Logs search', icon: 'file-text', run: () => S.go('logs') },
       { group: 'Navigate', label: 'Linux node', icon: 'terminal', run: () => S.go('node/linux') },
       { group: 'Navigate', label: 'Windows node', icon: 'app-window', run: () => S.go('node/windows') },
       { group: 'Navigate', label: 'Terminal', icon: 'command', run: () => S.go('terminal') },
@@ -1136,6 +1140,7 @@
           <a class="nav-item" data-route="overview" href="#/overview">${icon('layout-dashboard')}<span>Mission control</span></a>
           <div class="nav-label">Cloud</div>
           <a class="nav-item" data-route="blueprints" href="#/blueprints">${icon('blocks')}<span>Blueprints</span></a>
+          <a class="nav-item" data-route="builds" href="#/builds">${icon('workflow')}<span>Builds</span></a>
           <a class="nav-item" data-route="subsystems" href="#/subsystems">${icon('layers')}<span>Subsystems</span><span class="nav-count" id="nav-count-subsystems">0</span></a>
           <a class="nav-item" data-route="instances" href="#/instances">${icon('box')}<span>Instances</span><span class="nav-count" id="nav-count-instances">0</span></a>
           <a class="nav-item" data-route="services" href="#/services">${icon('globe')}<span>Services</span><span class="nav-count" id="nav-count-services">0</span></a>
@@ -1144,12 +1149,14 @@
           <a class="nav-item" data-route="health" href="#/health">${icon('shield-check')}<span>Health &amp; alerts</span></a>
           <a class="nav-item" data-route="scheduler" href="#/scheduler">${icon('clock')}<span>Scheduler &amp; backups</span></a>
           <a class="nav-item" data-route="secrets" href="#/secrets">${icon('key-round')}<span>Secrets</span></a>
+          <a class="nav-item" data-route="access" href="#/access">${icon('lock')}<span>Access &amp; SSO</span></a>
           <div class="nav-label">Infrastructure</div>
           <a class="nav-item" data-route="node/linux" href="#/node/linux">${icon('terminal')}<span>Linux node</span><span class="nav-dot" id="nav-dot-linux"></span></a>
           <a class="nav-item" data-route="node/windows" href="#/node/windows">${icon('app-window')}<span>Windows node</span><span class="nav-dot" id="nav-dot-windows"></span></a>
           <a class="nav-item" data-route="terminal" href="#/terminal">${icon('command')}<span>Terminal</span></a>
           <a class="nav-item" data-route="files" href="#/files">${icon('folder')}<span>Files</span></a>
           <div class="nav-label">Observe</div>
+          <a class="nav-item" data-route="logs" href="#/logs">${icon('file-text')}<span>Logs</span></a>
           <a class="nav-item" data-route="activity" href="#/activity">${icon('activity')}<span>Activity</span></a>
         </nav>
         <div class="sidebar-foot">
@@ -1363,6 +1370,7 @@
             <div class="field"><label for="login-pass">Password</label><div class="input-wrap"><input class="input" id="login-pass" name="password" type="password" autocomplete="current-password" required /><button type="button" class="pw-toggle" id="pw-toggle" aria-label="Show password">Show</button></div></div>
             <button type="submit" class="btn btn-primary btn-lg" id="login-btn">${icon('arrow-up')}Sign in</button>
           </form>
+          ${state.providers && state.providers.github_oauth ? `<div class="oauth-divider"><span>or</span></div><a class="btn btn-secondary btn-lg" href="/api/auth/oauth/github/start" style="width:100%;margin-top:0">${icon('git-branch')}Continue with GitHub</a>` : ''}
           <div class="login-help">First run? The generated admin password is stored on the host in <code>data/admin-password.txt</code> (inside the Stratos project folder). You can rotate it from the account menu after signing in.</div>
           <div class="login-secure">${icon('shield-check')}Session cookie is HttpOnly. API keys are stored hashed.</div>
         </div>
@@ -1371,6 +1379,24 @@
   }
 
   function showLogin(message = '') {
+    const oauthMessages = {
+      invalid_state: 'GitHub sign-in expired or its state did not match. Please try again.',
+      not_allowed: 'That GitHub account is not on the Stratos allowlist.',
+      exchange_failed: 'GitHub sign-in could not be completed. Check the OAuth app credentials and callback URL.',
+      oauth_denied: 'GitHub authorization was cancelled.',
+      disabled: 'GitHub OAuth is currently disabled.',
+      missing_code: 'GitHub did not return an authorization code. Please try again.',
+    };
+    try {
+      const sp = new URLSearchParams(location.search || '');
+      const oerr = sp.get('oauth_error');
+      if (oerr) {
+        if (!message) message = oauthMessages[oerr] || 'GitHub sign-in failed. Please try again.';
+        sp.delete('oauth_error');
+        const q = sp.toString();
+        history.replaceState(null, '', location.pathname + (q ? '?' + q : '') + (location.hash || ''));
+      }
+    } catch (e) { /* ignore */ }
     if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
     if (state.logTimer) { clearInterval(state.logTimer); state.logTimer = null; }
     if (S.activeTerminalCleanup) { try { S.activeTerminalCleanup(); } catch (err) {} S.activeTerminalCleanup = null; }
@@ -1479,6 +1505,10 @@
   });
 
   document.addEventListener('DOMContentLoaded', async () => {
+    try {
+      const prov = await fetch('/api/auth/providers', { credentials: 'same-origin' });
+      if (prov.ok) state.providers = await prov.json();
+    } catch (err) { /* default: password login only */ }
     try {
       const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
       if (res.ok) {

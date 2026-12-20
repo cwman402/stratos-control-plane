@@ -255,6 +255,64 @@ CREATE TABLE IF NOT EXISTS backups (
     note TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_backups_created ON backups (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value_enc TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS metric_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    node TEXT NOT NULL,
+    cpu REAL NOT NULL DEFAULT 0,
+    mem REAL NOT NULL DEFAULT 0,
+    disk REAL NOT NULL DEFAULT 0,
+    processes INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_metric_samples_node_ts ON metric_samples (node, ts);
+
+CREATE TABLE IF NOT EXISTS log_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    node TEXT NOT NULL DEFAULT 'linux',
+    source TEXT NOT NULL,
+    instance_id TEXT,
+    subsystem_id TEXT,
+    subsystem_name TEXT,
+    instance_name TEXT,
+    stream TEXT NOT NULL DEFAULT 'stdout',
+    message TEXT NOT NULL,
+    fingerprint TEXT NOT NULL UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_log_entries_ts ON log_entries (ts DESC);
+CREATE INDEX IF NOT EXISTS idx_log_entries_source ON log_entries (source);
+
+CREATE TABLE IF NOT EXISTS builds (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    repo_url TEXT NOT NULL,
+    ref TEXT NOT NULL DEFAULT 'main',
+    dockerfile TEXT NOT NULL DEFAULT 'Dockerfile',
+    context_dir TEXT NOT NULL DEFAULT '.',
+    image_tag TEXT NOT NULL,
+    image_ref TEXT,
+    build_number INTEGER NOT NULL DEFAULT 0,
+    commit_sha TEXT,
+    status TEXT NOT NULL DEFAULT 'idle',
+    detail TEXT NOT NULL DEFAULT '',
+    logs TEXT NOT NULL DEFAULT '',
+    webhook_secret_enc TEXT NOT NULL,
+    deploy_blueprint_id TEXT,
+    deploy_subsystem_prefix TEXT,
+    last_build_at TEXT,
+    last_deploy_id TEXT,
+    last_deploy_subsystem TEXT,
+    last_deploy_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 

@@ -195,6 +195,17 @@
     'backup.delete': { icon: 'trash-2', label: 'Backup deleted' },
     'win_task.action': { icon: 'list-checks', label: 'Scheduled task action' },
     'win_firewall.action': { icon: 'shield-check', label: 'Firewall rule action' },
+    'build.create': { icon: 'workflow', label: 'Build configured' },
+    'build.update': { icon: 'pencil', label: 'Build updated' },
+    'build.delete': { icon: 'trash-2', label: 'Build deleted' },
+    'build.rotate_webhook': { icon: 'key-round', label: 'Webhook secret rotated' },
+    'build.succeeded': { icon: 'circle-check', label: 'Build succeeded' },
+    'build.failed': { icon: 'x', label: 'Build failed' },
+    'build.deploy': { icon: 'play', label: 'Build deployment' },
+    'access.update': { icon: 'lock', label: 'Access settings updated' },
+    'access.tailscale_enable': { icon: 'globe', label: 'Tailscale Serve enabled' },
+    'access.tailscale_disable': { icon: 'globe', label: 'Tailscale Serve disabled' },
+    'auth.oauth.start': { icon: 'log-out', label: 'OAuth sign-in started' },
   };
 
   function eventInfo(ev) {
@@ -1435,12 +1446,21 @@
       <td><div class="proc-cmd" title="${esc(p.cmd || '')}">${esc(p.cmd || p.name || '')}</div></td>
       <td class="actions"><button type="button" class="btn btn-ghost btn-icon btn-sm danger" data-node-action="kill" data-pid="${p.pid}" data-pname="${esc(p.name || '')}" ${p.protected ? 'disabled title="Protected process — cannot be killed from Stratos"' : 'title="Kill process"'} aria-label="Kill process">${icon('x')}</button></td>
     </tr>`).join('');
+    const range = (state.nodeRange && state.nodeRange[node]) || 'live';
+    const hist = state.nodeHistory && state.nodeHistory[node];
+    const isLive = range === 'live';
+    const rangeLabel = { live: 'Live', '1h': '1h', '6h': '6h', '24h': '24h' }[range] || 'Live';
+    const series = isLive ? (n.history || []) : ((hist && hist.range === range && hist.points) ? hist.points.map((p) => ({ cpu: p.cpu, mem: p.mem })) : []);
+    const rangeTabs = [['live', 'Live'], ['1h', '1h'], ['6h', '6h'], ['24h', '24h']].map(([k, l]) => `<button type="button" class="pill-tab ${range === k ? 'active' : ''}" data-node-range="${k}">${l}</button>`).join('');
+    const histFoot = isLive
+      ? `Last sample ${esc(timeAgo(new Date((Number(n.updated) || Date.now() / 1000) * 1000).toISOString()))}`
+      : (hist && hist.range === range && hist.points ? `Persisted history · ${rangeLabel} · ${hist.points.length} points` : `Loading ${rangeLabel} history…`);
     return `${nodeMetricCards(n, node)}
       <div class="node-cols">
         <section class="card">
-          <div class="card-head"><div><div class="card-title">Live telemetry</div><div class="card-sub">CPU and memory percentage, sampled in the background</div></div><span class="badge teal">${(n.history || []).length} samples</span></div>
-          <div class="card-body" style="padding-bottom:12px">${chartLegend()}<div class="node-chart lg">${telemetryChart(n.history || [], `node-${node}`)}</div></div>
-          <div class="card-foot"><span class="dim" style="font-size:12px">Last sample ${esc(timeAgo(new Date((Number(n.updated) || Date.now() / 1000) * 1000).toISOString()))}</span><span class="dim" style="font-size:12px">0–100% scale · auto-refresh every 6s on this tab</span></div>
+          <div class="card-head"><div><div class="card-title">Telemetry</div><div class="card-sub">CPU and memory percentage${isLive ? ', sampled live in the background' : ' · persisted history (samples stored every 30s, kept 7 days)'}</div></div><div class="pill-tabs range-tabs">${rangeTabs}</div></div>
+          <div class="card-body" style="padding-bottom:12px">${chartLegend()}<div class="node-chart lg">${telemetryChart(series, `node-${node}-${range}`)}</div></div>
+          <div class="card-foot"><span class="dim" style="font-size:12px">${histFoot}</span><span class="dim" style="font-size:12px">${isLive ? '0–100% scale · auto-refresh every 6s on this tab' : '0–100% scale · SQLite metric_samples'}</span></div>
         </section>
         ${nodeSystemInfo(n, node)}
       </div>
@@ -1466,6 +1486,27 @@
       <div class="table-wrap svc-scroll" style="margin-top:14px"><table class="data"><thead><tr><th>State</th><th>${isL ? 'Unit' : 'Service'}</th><th>${isL ? 'Description' : 'Start type'}</th><th class="actions">Actions</th></tr></thead><tbody>${svcRows}</tbody></table></div>
       <div class="filter-empty hidden" id="node-svc-nomatch">No services match “<span></span>”.</div>
     </section>`;
+  }
+
+  async function setNodeRange(node, range) {
+    if (!['live', '1h', '6h', '24h'].includes(range)) range = 'live';
+    state.nodeRange = state.nodeRange || {};
+    state.nodeRange[node] = range;
+    if (range === 'live') { drawNode(node); return; }
+    state.nodeHistory = state.nodeHistory || {};
+    state.nodeHistory[node] = { range, points: null };
+    drawNode(node);
+    const minutes = { '1h': 60, '6h': 360, '24h': 1440 }[range] || 60;
+    try {
+      const res = await api(`/metrics/history?node=${node}&minutes=${minutes}`);
+      if (((state.nodeRange && state.nodeRange[node]) || 'live') !== range) return;
+      state.nodeHistory[node] = { range, points: res.points || [], count: res.count || 0 };
+      if (state.route === 'node/' + node && (state.nodeTab[node] || 'overview') === 'overview') drawNode(node);
+    } catch (err) {
+      state.nodeHistory[node] = { range, points: [], error: err.message };
+      if (state.route === 'node/' + node) drawNode(node);
+      toast(err.message, 'error');
+    }
   }
 
   function drawNode(node) {
@@ -1535,6 +1576,8 @@
     v.onclick = async (e) => {
       const tabBtn = e.target.closest('[data-node-tab]');
       if (tabBtn) { await activateNodeTab(node, tabBtn.dataset.nodeTab); return; }
+      const rangeBtn = e.target.closest('[data-node-range]');
+      if (rangeBtn) { await setNodeRange(node, rangeBtn.dataset.nodeRange); return; }
       const preset = e.target.closest('[data-disk-preset]');
       if (preset) {
         const inp = $('#disk-path-input'); if (inp) inp.value = preset.dataset.diskPreset;
@@ -2792,6 +2835,7 @@
     all: 'All events', 'service.down': 'Service down', 'service.recovered': 'Recovered', 'auto.restart': 'Auto-restart',
     'job.failed': 'Job failed', 'job.succeeded': 'Job succeeded', 'deployment.succeeded': 'Deploy succeeded',
     'deployment.failed': 'Deploy failed', 'deployment.rollback': 'Rollback', 'backup.restore': 'Restore',
+    'build.succeeded': 'Build succeeded', 'build.failed': 'Build failed',
   };
   const INCIDENT_META = {
     'service.down': { label: 'Service down', icon: 'triangle-alert', tone: 'error' },
@@ -3307,10 +3351,10 @@
 
   async function openJobModal(job = null) {
     const isEdit = !!job;
-    let vols, insts;
+    let vols, insts, secrets;
     try {
-      const [a, b] = await Promise.all([api('/volumes'), api('/instances')]);
-      vols = a.volumes || []; insts = b.instances || [];
+      const [a, b, c] = await Promise.all([api('/volumes'), api('/instances'), api('/secrets')]);
+      vols = a.volumes || []; insts = b.instances || []; secrets = c.secrets || [];
     } catch (err) { toast(err.message, 'error'); return; }
     const types = state.jobTypes || [];
     const editCfg = job ? (job.config || {}) : {};
@@ -3361,6 +3405,36 @@
               cmdEl.placeholder = n === 'linux' ? "echo 'hello from cron'" : "Write-Output 'hello from Windows'";
               cwdEl.placeholder = n === 'linux' ? '/path/to/working/dir' : 'C:\\Users\\<user>';
             });
+          } else if (jtype === 'offsite_backup') {
+            const tool = editCfg.tool || 'restic';
+            const envSel = editCfg.env_secret_ids || [];
+            const pwdOpts = `<option value="">Select a secret…</option>` + secrets.map((x) => `<option value="${esc(x.id)}" ${editCfg.password_secret_id === x.id ? 'selected' : ''}>${esc(x.name)} · ${esc(x.subsystem_name)}</option>`).join('');
+            const envList = secrets.length ? secrets.map((x) => `<label class="secret-chip ${envSel.includes(x.id) ? 'active' : ''}"><input type="checkbox" data-offsite-env-value="${esc(x.id)}" data-offsite-env ${envSel.includes(x.id) ? 'checked' : ''}/><span class="mono">${esc(x.name)}</span><span class="sc-desc">${esc(x.subsystem_name || '')}</span></label>`).join('') : '<span class="dim" style="font-size:12px">No secrets in the vault yet. Create them under Secrets (names become environment variables, e.g. AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, RCLONE_CONFIG_S3_TYPE, …).</span>';
+            cfgEl.innerHTML = `<div class="form-grid">
+                <div class="field"><label for="cfg-offsite-tool">Offsite tool</label><select class="input" id="cfg-offsite-tool"><option value="restic" ${tool === 'restic' ? 'selected' : ''}>restic — encrypted, deduplicated snapshots</option><option value="rclone" ${tool === 'rclone' ? 'selected' : ''}>rclone — sync/copy to any remote</option></select></div>
+                <div class="field"><label for="cfg-offsite-target">Repository / destination</label><input class="input input-mono" id="cfg-offsite-target" value="${esc(editCfg.target || '')}" spellcheck="false" /></div>
+              </div>
+              <div class="field" id="cfg-offsite-pwd-row"><label for="cfg-offsite-pwd">restic password secret</label><select class="input input-mono" id="cfg-offsite-pwd">${pwdOpts}</select><div class="hint">The secret’s value is passed as <code class="mono">RESTIC_PASSWORD</code> (never stored in the job). Create a secret named e.g. <code class="mono">BACKUP_PASSWORD</code> in Secrets.</div></div>
+              <div class="field"><label>Extra environment secrets <span class="opt">optional · injected as env vars when the job runs</span></label><div class="secret-pick-list" id="cfg-offsite-env-list">${envList}</div></div>
+              <div class="form-grid">
+                <div class="field"><label for="cfg-offsite-paths">Paths to back up <span class="opt">one absolute path per line · blank = data/backups</span></label><textarea class="input input-mono" id="cfg-offsite-paths" rows="2" spellcheck="false" placeholder="(default) ${esc('data/backups')}">${esc((editCfg.paths || []).join('\n'))}</textarea></div>
+                <div class="field"><label for="cfg-offsite-keep">restic keep_last <span class="opt">0 = never forget</span></label><input class="input input-mono" id="cfg-offsite-keep" type="number" min="0" max="365" value="${editCfg.keep_last != null ? editCfg.keep_last : 14}" /></div>
+              </div>
+              <div class="hint" id="cfg-offsite-hint"></div>`;
+            const oTool = cfgEl.querySelector('#cfg-offsite-tool');
+            const syncO = () => {
+              const isR = oTool.value === 'restic';
+              cfgEl.querySelector('#cfg-offsite-pwd-row').style.display = isR ? '' : 'none';
+              const tgt = cfgEl.querySelector('#cfg-offsite-target');
+              tgt.placeholder = isR ? 's3:https://s3.us-east-1.amazonaws.com/bucket/stratos or /mnt/backup/restic' : 's3:bucket/stratos-backups or /mnt/backup/rclone';
+              cfgEl.querySelector('#cfg-offsite-hint').textContent = isR
+                ? 'restic stores encrypted, deduplicated snapshots. For S3/B2/R2 add credential secrets (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, …) above. The repository is initialised automatically on first run.'
+                : 'rclone copies each path non-destructively to <destination>/<path basename>. Configure remotes through RCLONE_CONFIG_<REMOTE>_* env secrets (for example RCLONE_CONFIG_S3_TYPE=s3, RCLONE_CONFIG_S3_PROVIDER=AWS, RCLONE_CONFIG_S3_ACCESS_KEY_ID=…, RCLONE_CONFIG_S3_SECRET_ACCESS_KEY=…, RCLONE_CONFIG_S3_ENDPOINT=…) or use a local path.';
+            };
+            oTool.addEventListener('change', syncO); syncO();
+            cfgEl.querySelector('#cfg-offsite-env-list').addEventListener('change', (ev) => {
+              const cb = ev.target.closest('[data-offsite-env]'); if (cb) cb.closest('.secret-chip').classList.toggle('active', cb.checked);
+            });
           } else if (jtype === 'cleanup_events') {
             cfgEl.innerHTML = `<div class="form-grid"><div class="field"><label for="cfg-keep-events">Keep latest events</label><input class="input input-mono" id="cfg-keep-events" type="number" min="100" max="100000" value="${editCfg.keep_events || 4000}" /></div><div class="field"><label for="cfg-keep-runs">Keep latest job runs</label><input class="input input-mono" id="cfg-keep-runs" type="number" min="50" max="50000" value="${editCfg.keep_runs || 500}" /></div></div>`;
           } else {
@@ -3383,6 +3457,18 @@
             config.cwd = el.querySelector('#cfg-cwd').value.trim();
             if (config.node === 'linux') config.root = el.querySelector('#cfg-root').checked;
             if (!config.command) { showFormError(errBox, 'Enter the command to run.'); return; }
+          } else if (jtype === 'offsite_backup') {
+            config.tool = el.querySelector('#cfg-offsite-tool').value;
+            config.target = el.querySelector('#cfg-offsite-target').value.trim();
+            if (!config.target) { showFormError(errBox, 'Enter the restic repository or rclone destination.'); return; }
+            if (config.tool === 'restic') {
+              const pwd = el.querySelector('#cfg-offsite-pwd').value;
+              if (!pwd) { showFormError(errBox, 'Select a restic password secret (create one under Secrets first).'); return; }
+              config.password_secret_id = pwd;
+            }
+            config.env_secret_ids = Array.from(el.querySelectorAll('[data-offsite-env]:checked')).map((x) => x.dataset.offsiteEnvValue);
+            config.paths = el.querySelector('#cfg-offsite-paths').value.split('\n').map((x) => x.trim()).filter(Boolean);
+            config.keep_last = Number(el.querySelector('#cfg-offsite-keep').value || 0);
           } else if (jtype === 'cleanup_events') {
             config.keep_events = Number(el.querySelector('#cfg-keep-events').value); config.keep_runs = Number(el.querySelector('#cfg-keep-runs').value);
           }
@@ -3400,11 +3486,507 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Builds (Git -> Dockerfile -> optional automatic blueprint deploy)
+  // ---------------------------------------------------------------------------
+
+  function buildStatusBadge(b) {
+    const map = { idle: ['gray', 'Idle', ''], queued: ['blue', 'Queued', 'pulse'], building: ['blue', 'Building', 'pulse'], succeeded: ['green', 'Succeeded', ''], failed: ['red', 'Failed', ''] };
+    const [cls, label, pulse] = map[b.status] || ['gray', b.status || 'Unknown', ''];
+    return `<span class="badge ${cls}"><span class="dot ${cls === 'gray' ? '' : cls} ${pulse}"></span>${label}</span>`;
+  }
+
+  function drawBuilds() {
+    const v = view();
+    const builds = state.builds || [];
+    const bps = state.blueprints || [];
+    const cards = builds.map((b) => {
+      const bp = bps.find((x) => x.id === b.deploy_blueprint_id);
+      const safeUrl = /^https?:\/\//.test(b.repo_url) ? b.repo_url : '';
+      const repoHtml = safeUrl ? `<a class="link mono" style="font-size:11.6px" href="${esc(safeUrl)}" target="_blank" rel="noopener">${esc(truncate(b.repo_url.replace(/^https?:\/\//, ''), 50))}</a>` : `<code class="mono" style="font-size:11.6px;color:var(--text-2)" title="${esc(b.repo_url)}">${esc(truncate(b.repo_url, 52))}</code>`;
+      return `<article class="card build-card">
+        <div class="bp-head">
+          <div class="bp-ico ${b.status === 'failed' ? 'off' : b.status === 'succeeded' ? 'builtin' : 'custom'}">${icon('workflow')}</div>
+          <div style="min-width:0;flex:1">
+            <div class="bp-title">${esc(b.name)}</div>
+            <div class="bp-badges">${buildStatusBadge(b)}<span class="badge gray mono" style="font-size:10.5px">${esc(b.image_tag)}</span>${b.build_number ? `<span class="badge blue">v${b.build_number}</span>` : ''}</div>
+          </div>
+        </div>
+        <div class="build-repo">${icon('git-branch')}${repoHtml}<span class="badge violet">${esc(b.ref || 'default')}</span></div>
+        <div class="build-meta">
+          <div><span class="dim">Dockerfile</span> <code class="mono">${esc(b.dockerfile)}</code> <span class="dim">· context</span> <code class="mono">${esc(b.context_dir)}</code></div>
+          <div><span class="dim">Image</span> <code class="mono">${b.image_ref ? esc(b.image_ref) : esc(b.image_tag) + ':latest (not built)'}</code>${b.commit_sha ? ` <span class="dim">· commit</span> <code class="mono" title="${esc(b.commit_sha)}">${esc(b.commit_sha.slice(0, 7))}</code>` : ''}</div>
+          <div><span class="dim">Last build</span> ${b.last_build_at ? `${esc(timeAgo(b.last_build_at))} <span class="dim">· ${esc(b.detail || '')}</span>` : '<span class="dim">never</span>'}</div>
+          ${bp ? `<div><span class="dim">Deploy target</span> ${esc(bp.title)} <span class="dim">· versioned subsystems</span> <code class="mono">${esc(b.deploy_subsystem_prefix || bp.name)}-vN</code>${b.last_deploy_subsystem ? ` · last: <span class="badge ${b.last_deploy_error ? 'amber' : 'green'}">${esc(b.last_deploy_subsystem)}</span>` : ''}</div>` : '<div><span class="dim">Deploy target</span> none — image only</div>'}
+        </div>
+        ${b.last_deploy_error ? `<div class="notice warn" style="margin:0;padding:8px 10px;font-size:12px">${icon('triangle-alert')}<div class="grow"><b>Last deploy failed:</b> ${esc(truncate(b.last_deploy_error, 170))}</div></div>` : ''}
+        <div class="bp-foot">
+          <button type="button" class="btn btn-primary btn-sm" data-build-action="build" data-id="${esc(b.id)}" ${b.active ? 'disabled' : ''}>${icon(b.active ? 'loader-circle' : 'play', b.active ? 'spin' : '')}${b.active ? 'Building…' : 'Build now'}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-build-action="logs" data-id="${esc(b.id)}">${icon('file-text')}Logs</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-build-action="edit" data-id="${esc(b.id)}">${icon('pencil')}Edit</button>
+          <button type="button" class="btn btn-ghost btn-icon btn-sm" data-build-action="rotate" data-id="${esc(b.id)}" title="Rotate webhook secret" aria-label="Rotate webhook secret">${icon('key-round')}</button>
+          <button type="button" class="btn btn-ghost btn-icon btn-sm danger" data-build-action="delete" data-id="${esc(b.id)}" title="Delete build" aria-label="Delete build">${icon('trash-2')}</button>
+        </div>
+      </article>`;
+    }).join('');
+
+    v.innerHTML = `
+      <div class="page-head">
+        <div><h1 class="page-title">Builds</h1><p class="page-sub">Build Docker images from Git repositories with their Dockerfile, trigger them from GitHub webhooks or any CI, and optionally roll out a new versioned subsystem from a linked blueprint.</p></div>
+        <div class="page-actions"><button type="button" class="btn btn-primary" data-build-action="new">${icon('plus')}New build</button></div>
+      </div>
+      <div class="notice info">${icon('workflow')}<div class="grow"><b>How deploys work:</b> each build produces <code class="mono">stratos/&lt;name&gt;:vN</code> and updates <code class="mono">:latest</code>. In a blueprint, set a Linux instance image to <code class="mono">{{build:&lt;name&gt;}}</code>; every successful build can then auto-deploy a fresh subsystem <code class="mono">&lt;prefix&gt;-vN</code> (non-destructive, older versions keep running). GitHub webhooks are verified with HMAC; CI jobs can send <code class="mono">X-Stratos-Token</code>.</div></div>
+      ${builds.length ? `<div class="build-grid">${cards}</div>` : `<div class="card"><div class="empty"><div class="empty-ico">${icon('workflow')}</div><h3>No builds configured</h3><p>Connect a Git repository with a Dockerfile. Stratos clones it, builds the image on the Linux Docker daemon, records logs and commit SHA, and can deploy a linked blueprint with the new image tag.</p><button type="button" class="btn btn-primary" data-build-action="new">${icon('plus')}Create your first build</button></div></div>`}
+      <div class="hint" style="margin-top:14px">Builds need <code class="mono">git</code> on the Linux host. Private repositories use the host's git credentials/credential helper (or a public URL). Images built before a failed deploy stay available in Docker.</div>`;
+
+    v.onclick = async (e) => {
+      const b = e.target.closest('[data-build-action]');
+      if (!b) return;
+      const action = b.dataset.buildAction;
+      if (action === 'new') { openBuildModal(); return; }
+      const build = (state.builds || []).find((x) => x.id === b.dataset.id);
+      if (!build) return;
+      if (action === 'edit') { openBuildModal(build); return; }
+      if (action === 'logs') { openBuildLogsModal(build); return; }
+      if (action === 'rotate') {
+        const ok = await confirmDialog({ title: `Rotate webhook secret for "${build.name}"?`, message: 'The old GitHub webhook / CI token stops working immediately. Update your webhook or Actions secret with the new value.', confirmLabel: 'Rotate secret', danger: true });
+        if (!ok) return;
+        try {
+          const res = await api(`/builds/${build.id}/rotate-webhook`, { method: 'POST' });
+          toast('Webhook secret rotated', 'success'); await viewBuilds(true); showBuildWebhookModal(res, res.webhook_secret);
+        } catch (err) { toast(err.message, 'error'); }
+        return;
+      }
+      if (action === 'delete') {
+        const ok = await confirmDialog({ title: `Delete build "${build.name}"?`, message: 'The build configuration and webhook are removed. Existing Docker images and deployments are not touched.', confirmLabel: 'Delete build', danger: true });
+        if (!ok) return;
+        try { await api(`/builds/${build.id}`, { method: 'DELETE' }); toast(`Build "${build.name}" deleted`, 'success'); await viewBuilds(true); } catch (err) { toast(err.message, 'error'); }
+        return;
+      }
+      if (action === 'build') {
+        setBtnBusy(b, true);
+        try {
+          await api(`/builds/${build.id}/build`, { method: 'POST' });
+          toast(`Build "${build.name}" queued`, 'info', 2500);
+          await viewBuilds(true);
+        } catch (err) { toast(err.message, 'error', 5000); setBtnBusy(b, false); }
+      }
+    };
+    v.oninput = null; v.onchange = null; v.onsubmit = null;
+  }
+
+  async function viewBuilds(soft = false) {
+    if (state.route !== 'builds') return;
+    if (!soft) setLoading();
+    try {
+      const [a, b] = await Promise.all([api('/builds'), api('/blueprints')]);
+      if (state.route !== 'builds') return;
+      state.builds = a.builds || [];
+      state.blueprints = b.blueprints || [];
+      drawBuilds();
+    } catch (err) {
+      if (soft) { toast(err.message, 'error'); return; }
+      throw err;
+    }
+  }
+
+  function openBuildModal(build = null) {
+    const isEdit = !!build;
+    const bps = state.blueprints || [];
+    const bpOpts = `<option value="">None — build the image only</option>` + bps.map((bp) => `<option value="${esc(bp.id)}" ${build && build.deploy_blueprint_id === bp.id ? 'selected' : ''}>${esc(bp.title)} · ${esc(bp.name)}</option>`).join('');
+    const body = `<form id="build-form" autocomplete="off" novalidate>
+      <div class="form-error" id="build-error">${icon('triangle-alert')}<span></span></div>
+      <div class="form-grid">
+        <div class="field"><label for="bd-name">Build name <span class="opt">lowercase, hyphens</span></label><input class="input input-mono" id="bd-name" maxlength="30" placeholder="my-api" value="${isEdit ? esc(build.name) : ''}" spellcheck="false" /></div>
+        <div class="field"><label for="bd-ref">Git ref / branch</label><input class="input input-mono" id="bd-ref" placeholder="main" value="${isEdit ? esc(build.ref) : 'main'}" spellcheck="false" /></div>
+      </div>
+      <div class="field"><label for="bd-repo">Repository URL</label><input class="input input-mono" id="bd-repo" placeholder="https://github.com/owner/repo.git" value="${isEdit ? esc(build.repo_url) : ''}" spellcheck="false" /><div class="hint">Public or private HTTPS/SSH Git URL. The Linux host runs <code class="mono">git clone --depth 1</code> (file:// works for local tests).</div></div>
+      <div class="form-grid">
+        <div class="field"><label for="bd-dockerfile">Dockerfile path</label><input class="input input-mono" id="bd-dockerfile" placeholder="Dockerfile" value="${isEdit ? esc(build.dockerfile) : 'Dockerfile'}" spellcheck="false" /></div>
+        <div class="field"><label for="bd-context">Build context</label><input class="input input-mono" id="bd-context" placeholder="." value="${isEdit ? esc(build.context_dir) : '.'}" spellcheck="false" /></div>
+      </div>
+      <div class="form-section-label">Automatic deployment <span style="text-transform:none;letter-spacing:0;font-weight:450">(optional)</span></div>
+      <div class="form-grid">
+        <div class="field"><label for="bd-bp">Blueprint to deploy after each successful build</label><select class="input" id="bd-bp">${bpOpts}</select></div>
+        <div class="field"><label for="bd-prefix">Subsystem prefix <span class="opt">optional · default blueprint name</span></label><input class="input input-mono" id="bd-prefix" placeholder="my-stack" value="${isEdit ? esc(build.deploy_subsystem_prefix || '') : ''}" maxlength="30" spellcheck="false" /></div>
+      </div>
+      <div class="form-inline-note">${icon('info')}<div>To deploy this build with a blueprint, set the instance image to <code class="mono">{{build:&lt;build name&gt;}}</code>. Each successful build deploys a new subsystem <code class="mono">&lt;prefix&gt;-vN</code> with the new image tag; existing subsystems are untouched. Build: <code class="mono">${isEdit ? esc(build.image_tag) : 'stratos/<name>'}:vN</code>.</div></div>
+      <div class="modal-foot" style="padding:16px 0 0;margin-top:4px"><button type="button" class="btn btn-secondary" data-close>Cancel</button><button type="submit" class="btn btn-primary" id="bd-submit">${icon(isEdit ? 'save' : 'plus')}${isEdit ? 'Save build' : 'Create build'}</button></div>
+    </form>`;
+    openModal({
+      title: isEdit ? `Edit build · ${esc(build.name)}` : 'New build', subtitle: 'Clone a Git repository, build its Dockerfile and optionally deploy a blueprint version.', size: 'wide', body,
+      onMount(el) {
+        const form = el.querySelector('#build-form'); const errBox = el.querySelector('#build-error'); const submit = el.querySelector('#bd-submit');
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault(); errBox.classList.remove('show');
+          const name = el.querySelector('#bd-name').value.trim().toLowerCase();
+          if (!/^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$/.test(name)) { showFormError(errBox, 'Build name must be 2–30 lowercase letters, numbers or hyphens.'); return; }
+          const payload = {
+            name, repo_url: el.querySelector('#bd-repo').value.trim(), ref: el.querySelector('#bd-ref').value.trim() || 'main',
+            dockerfile: el.querySelector('#bd-dockerfile').value.trim() || 'Dockerfile', context_dir: el.querySelector('#bd-context').value.trim() || '.',
+            deploy_blueprint_id: el.querySelector('#bd-bp').value || null, deploy_subsystem_prefix: el.querySelector('#bd-prefix').value.trim() || null,
+          };
+          if (!payload.repo_url) { showFormError(errBox, 'Repository URL is required.'); return; }
+          if (!payload.deploy_blueprint_id) { payload.deploy_blueprint_id = null; payload.deploy_subsystem_prefix = null; }
+          setBtnBusy(submit, true);
+          try {
+            if (isEdit) {
+              const res = await api(`/builds/${build.id}`, { method: 'PATCH', body: payload });
+              closeModal(); toast(`Build "${res.name}" updated`, 'success'); await viewBuilds(true);
+            } else {
+              const res = await api('/builds', { method: 'POST', body: payload });
+              closeModal(); toast(`Build "${res.name}" created`, 'success'); await viewBuilds(true);
+              showBuildWebhookModal(res, res.webhook_secret);
+            }
+          } catch (err) { showFormError(errBox, err.message); setBtnBusy(submit, false); }
+        });
+        setTimeout(() => { const n = el.querySelector('#bd-name'); if (n && !isEdit) n.focus(); else el.querySelector('#bd-repo').focus(); }, 40);
+      },
+    });
+  }
+
+  function showBuildWebhookModal(build, secret) {
+    const url = `${location.origin}${build.webhook_path}`;
+    const curl = `curl -fsS -X POST '${url}' \\\n  -H 'X-Stratos-Token: ${secret}' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"ref":"refs/heads/${build.ref || 'main'}"}'`;
+    openModal({
+      title: `${icon('key-round')} Build webhook · ${esc(build.name)}`,
+      subtitle: 'Use this endpoint for GitHub repository webhooks (HMAC) or any CI system (shared token). Treat the secret like a password.',
+      size: 'wide',
+      body: `<div class="info-rows" style="margin-bottom:12px">
+          <div class="info-row"><span class="k">Webhook URL</span><span class="v"><code class="mono" id="bw-url">${esc(url)}</code> <button type="button" class="btn btn-ghost btn-icon btn-sm" data-copy-target="#bw-url" title="Copy URL">${icon('copy')}</button></span></div>
+          <div class="info-row"><span class="k">Branch filter</span><span class="v">push events for <code class="mono">${esc(build.ref || 'main')}</code> only</span></div>
+        </div>
+        <div class="form-section-label">Secret (shown once — this is a rotated/new value)</div>
+        <div class="secret-box"><code id="bw-secret">${esc(secret)}</code><button type="button" class="btn btn-secondary btn-sm" data-copy-target="#bw-secret">${icon('copy')}Copy</button></div>
+        <div class="form-section-label" style="margin-top:14px">GitHub repository webhook</div>
+        <div class="hint" style="margin:0 0 12px">Repository → Settings → Webhooks → Add webhook. Payload URL = above, Content type = <b>application/json</b>, Secret = the secret above, SSL verification on, event = <b>Just the push event</b>. Stratos verifies <code class="mono">X-Hub-Signature-256</code>.</div>
+        <div class="form-section-label">GitHub Actions / any CI (token header)</div>
+        <pre class="log-pre" id="bw-curl" style="max-height:none">${esc(curl)}</pre>
+        <div class="modal-foot" style="padding:16px 0 0"><button type="button" class="btn btn-secondary" data-copy-target="#bw-curl" style="margin-right:auto">${icon('copy')}Copy curl</button><button type="button" class="btn btn-primary" data-close>Done</button></div>`,
+    });
+  }
+
+  function openBuildLogsModal(build) {
+    let cur = build;
+    openModal({
+      title: `${icon('file-text')} Build logs · ${esc(build.name)}`,
+      subtitle: `stratos/${esc(build.name)}:vN · output keeps the last ~9 KB`,
+      size: 'wide',
+      body: `<div class="log-toolbar"><span id="bl-status">${buildStatusBadge(cur)} <span class="dim" style="margin-left:6px">${esc(cur.detail || '')}</span></span><button type="button" class="btn btn-secondary btn-sm" id="bl-refresh">${icon('refresh-cw')}Refresh</button></div><pre class="log-pre" id="bl-pre" style="max-height:56vh">${esc(cur.logs || 'Loading logs…')}</pre>`,
+      footer: `<button type="button" class="btn btn-primary" data-close>Close</button>`,
+      onMount(el) {
+        const pre = el.querySelector('#bl-pre'); const status = el.querySelector('#bl-status');
+        const load = async () => {
+          try {
+            cur = await api(`/builds/${build.id}`);
+            status.innerHTML = `${buildStatusBadge(cur)} <span class="dim" style="margin-left:6px">${esc(cur.detail || '')}</span>`;
+            const stick = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 80;
+            pre.textContent = cur.logs || '(no logs yet)';
+            if (stick) pre.scrollTop = pre.scrollHeight;
+          } catch (err) { pre.textContent = 'Could not load logs: ' + err.message; }
+        };
+        el.querySelector('#bl-refresh').addEventListener('click', load);
+        setTimeout(() => { pre.scrollTop = pre.scrollHeight; }, 30);
+      },
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Log search (indexed workload logs, optional Loki forwarding)
+  // ---------------------------------------------------------------------------
+
+  function highlightLog(message, q) {
+    const text = String(message ?? ''), needle = String(q || '').trim();
+    if (!needle) return esc(text);
+    const lower = text.toLowerCase(), ln = needle.toLowerCase();
+    let out = '', pos = 0, guard = 0;
+    while (guard++ < 200) {
+      const i = lower.indexOf(ln, pos);
+      if (i < 0) break;
+      out += esc(text.slice(pos, i)) + `<mark class="log-hl">${esc(text.slice(i, i + needle.length))}</mark>`;
+      pos = i + needle.length;
+    }
+    return out + esc(text.slice(pos));
+  }
+
+  function logMinutesLabel(m) {
+    return m >= 10080 ? '7 days' : m >= 1440 ? `${Math.round(m / 1440)} day${m >= 2880 ? 's' : ''}` : m >= 60 ? `${Math.round(m / 60)} hour${m >= 120 ? 's' : ''}` : `${m} minutes`;
+  }
+
+  function drawLogs() {
+    const v = view();
+    const f = state.logFilter || { q: '', node: '', source: '', minutes: 1440 };
+    const data = state.logData || { entries: [], total: 0, returned: 0 };
+    const sources = state.logSources || [];
+    const nodeOpts = `<option value="">All nodes</option><option value="linux" ${f.node === 'linux' ? 'selected' : ''}>Linux</option><option value="windows" ${f.node === 'windows' ? 'selected' : ''}>Windows</option>`;
+    const srcOpts = `<option value="">All sources</option>` + sources.map((s) => {
+      const label = `${s.instance_name || s.source} · ${s.node}${s.subsystem_name ? ' · ' + s.subsystem_name : ''} (${s.lines})`;
+      return `<option value="${esc(s.source)}" ${f.source === s.source ? 'selected' : ''}>${esc(label)}</option>`;
+    }).join('');
+    const mins = [[15, 'Last 15 min'], [60, 'Last hour'], [360, 'Last 6 hours'], [1440, 'Last 24 hours'], [10080, 'Last 7 days']];
+    const timeOpts = mins.map(([m, l]) => `<option value="${m}" ${Number(f.minutes) === m ? 'selected' : ''}>${l}</option>`).join('');
+
+    const rows = (data.entries || []).map((e) => `<tr>
+      <td style="white-space:nowrap"><span class="mono" style="font-size:11.4px;color:var(--text-2)">${esc(fmtDate(e.ts))}</span><div class="cell-sub" title="${esc(fmtFullDate(e.ts))}">${esc(timeAgo(e.ts))}</div></td>
+      <td>${osChip(e.node, 'sm')}</td>
+      <td><div class="cell-main" style="font-size:12.5px">${esc(e.instance_name || e.source)}</div><div class="cell-sub mono">${e.subsystem_name ? esc(e.subsystem_name) + ' · ' : ''}${esc(e.source)}</div></td>
+      <td><span class="badge ${e.stream === 'stderr' ? 'red' : e.stream === 'log' ? 'gray' : 'blue'}">${esc(e.stream || 'stdout')}</span></td>
+      <td><div class="log-msg">${highlightLog(e.message, f.q)}</div></td>
+    </tr>`).join('');
+
+    v.innerHTML = `
+      <div class="page-head">
+        <div><h1 class="page-title">Logs</h1><p class="page-sub">Search workload and build logs indexed by Stratos. Docker container lines are captured with timestamps; Windows process output is deduplicated. Optionally mirrored to Loki.</p></div>
+        <div class="page-actions">
+          <label class="switch" title="Automatically refresh results every 5 seconds while this page is open and idle">
+            <input type="checkbox" id="log-auto" ${state.logAuto ? 'checked' : ''} /><span class="track"></span><span class="sw-label">Auto-refresh 5s</span>
+          </label>
+        </div>
+      </div>
+      <section class="card" style="margin-bottom:14px">
+        <div class="card-body" style="padding-bottom:14px">
+          <form id="log-form" class="log-filters" autocomplete="off">
+            <div class="search-box" style="flex:1;min-width:220px">${icon('search')}<input id="log-q" placeholder="Search log messages… (e.g. error, listening, GET /)" value="${esc(f.q || '')}" spellcheck="false" style="width:100%" /></div>
+            <select class="input" id="log-node" aria-label="Node">${nodeOpts}</select>
+            <select class="input" id="log-source" aria-label="Source">${srcOpts}</select>
+            <select class="input" id="log-minutes" aria-label="Time window">${timeOpts}</select>
+            <button type="submit" class="btn btn-primary">${icon('search')}Search</button>
+            <button type="button" class="btn btn-ghost" data-log-action="clear">Clear</button>
+          </form>
+          <div class="log-meta">
+            <span><b>${data.total || 0}</b> matching line${(data.total || 0) === 1 ? '' : 's'} · showing latest ${data.returned || 0} · window ${esc(logMinutesLabel(Number(f.minutes) || 1440))}${data.query ? ` · “${esc(data.query)}”` : ''}</span>
+            <span class="dim">Retention 7 days · Linux shipper ~8s · Windows ~20s · ${sources.length} source${sources.length === 1 ? '' : 's'}</span>
+          </div>
+        </div>
+      </section>
+      <section class="card">
+        ${rows ? `<div class="table-wrap svc-scroll" style="max-height:62vh"><table class="data log-table"><thead><tr><th>Time</th><th>Node</th><th>Source</th><th>Stream</th><th>Message</th></tr></thead><tbody>${rows}</tbody></table></div>` : data.total ? `<div class="table-empty">No lines to show.</div>` : sources.length ? `<div class="empty sm"><div class="empty-ico">${icon('file-text')}</div><h3>No matching log lines</h3><p>Try a wider time window, another node/source, or clear the search text.</p></div>` : `<div class="empty sm"><div class="empty-ico">${icon('file-text')}</div><h3>No logs indexed yet</h3><p>The log shipper starts automatically and indexes the last 300 lines of each managed workload every few seconds. Launch an instance or run a build, then come back.</p></div>`}
+      </section>`;
+
+    v.onsubmit = async (e) => {
+      if (e.target && e.target.id === 'log-form') {
+        e.preventDefault();
+        state.logFilter = {
+          q: ($('#log-q') || {}).value || '', node: ($('#log-node') || {}).value || '', source: ($('#log-source') || {}).value || '',
+          minutes: Number(($('#log-minutes') || {}).value) || 1440,
+        };
+        await viewLogs(true);
+      }
+    };
+    v.onchange = async (e) => {
+      const id = e.target && e.target.id;
+      if (id === 'log-auto') {
+        state.logAuto = e.target.checked;
+        if (state.logAuto) await viewLogs(true);
+      } else if (['log-node', 'log-source', 'log-minutes'].includes(id)) {
+        const next = {
+          q: ($('#log-q') || {}).value || '', node: ($('#log-node') || {}).value || '', source: ($('#log-source') || {}).value || '',
+          minutes: Number(($('#log-minutes') || {}).value) || 1440,
+        };
+        if (id === 'log-node') next.source = '';  // source list may belong to the previous node
+        state.logFilter = next;
+        await viewLogs(true);
+      }
+    };
+    v.onclick = async (e) => {
+      if (e.target.closest('[data-log-action="clear"]')) {
+        state.logFilter = { q: '', node: '', source: '', minutes: 1440 };
+        await viewLogs(true);
+      }
+    };
+    v.oninput = null; v.onkeydown = null;
+  }
+
+  async function viewLogs(soft = false) {
+    if (state.route !== 'logs') return;
+    if (!soft) setLoading();
+    if (!state.logFilter) state.logFilter = { q: '', node: '', source: '', minutes: 1440 };
+    const f = state.logFilter;
+    const qs = 'q=' + encodeURIComponent(f.q || '') + '&node=' + encodeURIComponent(f.node || '') + '&source=' + encodeURIComponent(f.source || '') + '&minutes=' + encodeURIComponent(f.minutes || 1440) + '&limit=150';
+    try {
+      const [a, b] = await Promise.all([api('/logs/search?' + qs), api('/logs/sources')]);
+      if (state.route !== 'logs') return;
+      state.logData = a;
+      state.logSources = b.sources || [];
+      drawLogs();
+    } catch (err) {
+      if (soft) { toast(err.message, 'error'); return; }
+      throw err;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Access & SSO (GitHub OAuth, Tailscale Serve, Caddy, metrics/Loki endpoints)
+  // ---------------------------------------------------------------------------
+
+  function drawAccess() {
+    const v = view();
+    const st = state.access;
+    if (!v || !st) return;
+    const bind = st.bind || {}, ts = st.tailscale || {}, ca = st.caddy || {}, gh = (st.settings || {}).github_oauth || {};
+    const publicDomain = (st.settings || {}).public_domain || '';
+    const tsServeRows = (ts.serve || []).map((e) => `<tr>
+      <td><span class="mono" style="font-size:12px">:${esc(e.port)}</span></td>
+      <td><code class="mono" style="font-size:11.3px">${esc(e.path || '/')}</code></td>
+      <td><code class="mono" style="font-size:11.3px;color:var(--text-2)">${esc(e.proxy || '—')}</code></td>
+      <td>${e.funnel ? `<span class="badge red">${icon('globe')}Funnel · public internet</span>` : `<span class="badge green">${icon('lock')}Tailnet only</span>`}</td>
+    </tr>`).join('');
+    const tsOurs = ts.stratos_enabled;
+    const promCfg = `scrape_configs:\n  - job_name: stratos\n${st.metrics.token_required ? '    authorization:\n      credentials: <STRATOS_METRICS_TOKEN>\n' : ''}    static_configs:\n      - targets: ['127.0.0.1:${bind.port || 8080}']\n    # metrics_path defaults to /metrics\n\n# Loki: set STRATOS_LOKI_URL=http://loki:3100 and push goes to /loki/api/v1/push`;
+    const mcpCfg = JSON.stringify({ mcpServers: { stratos: { command: 'python3', args: ['/path/to/stratos-control-plane/cli/mcp_server.py'], env: { STRATOS_URL: st.base_url || 'http://127.0.0.1:8080', STRATOS_USERNAME: 'admin', STRATOS_PASSWORD_FILE: '/path/to/stratos/data/admin-password.txt' } } } }, null, 2);
+
+    v.innerHTML = `
+      <div class="page-head">
+        <div><h1 class="page-title">Access &amp; SSO</h1><p class="page-sub">Put Stratos safely behind HTTPS and single sign-on: Tailscale Serve for tailnet-only access, Caddy for a public domain, and GitHub OAuth for login.</p></div>
+        <div class="page-actions"><span class="badge ${bind.loopback_only ? 'green' : 'amber'}"><span class="dot ${bind.loopback_only ? 'green' : 'amber'}"></span>${bind.loopback_only ? 'Bound to loopback' : 'Bound beyond loopback'}</span></div>
+      </div>
+      ${!bind.loopback_only ? `<div class="notice warn">${icon('triangle-alert')}<div class="grow"><b>Stratos is listening on ${esc(bind.host)}:${esc(bind.port)}.</b> It is reachable from outside this machine over plain HTTP. Put it behind Tailscale Serve / Caddy TLS and enable GitHub OAuth or use a strong admin password.</div></div>` : `<div class="notice info">${icon('lock')}<div class="grow"><b>Stratos listens on ${esc(bind.host)}:${esc(bind.port)} (loopback only).</b> For remote access, enable <b>Tailscale Serve</b> below (tailnet-only HTTPS on port ${esc(ts.port || 8443)}) or run <b>Caddy</b> with a public domain.</div></div>`}
+      <div class="access-grid">
+        <section class="card">
+          <div class="card-head"><div><div class="card-title">${icon('lock')} GitHub OAuth <span class="badge ${gh.enabled ? 'green' : 'gray'}" style="margin-left:4px"><span class="dot ${gh.enabled ? 'green' : ''}"></span>${gh.enabled ? 'Enabled' : 'Disabled'}</span></div><div class="card-sub">Only GitHub usernames on the allowlist can sign in. Everyone else is rejected and audited.</div></div></div>
+          <div class="card-body">
+            <form id="oauth-form" autocomplete="off" novalidate>
+              <div class="form-error" id="oauth-error">${icon('triangle-alert')}<span></span></div>
+              <div class="info-rows" style="margin-bottom:12px"><div class="info-row"><span class="k">Authorization callback URL</span><span class="v"><code class="mono" id="oauth-callback" style="font-size:11.4px">${esc(gh.callback_url || '')}</code> <button type="button" class="btn btn-ghost btn-icon btn-sm" data-copy-target="#oauth-callback" title="Copy callback URL">${icon('copy')}</button></span></div></div>
+              <div class="form-grid">
+                <div class="field"><label for="gh-client-id">GitHub OAuth App client ID</label><input class="input input-mono" id="gh-client-id" value="${esc(gh.client_id || '')}" placeholder="Iv1.0123456789abcdef" spellcheck="false" /></div>
+                <div class="field"><label for="gh-secret">Client secret ${gh.client_secret_set ? '<span class="opt">saved — leave blank to keep</span>' : ''}</label><input class="input input-mono" id="gh-secret" type="password" autocomplete="new-password" placeholder="${gh.client_secret_set ? 'Leave blank to keep current secret' : 'GitHub OAuth App client secret'}" spellcheck="false" /></div>
+              </div>
+              <div class="field"><label for="gh-users">Allowed GitHub usernames <span class="opt">comma separated · no @ needed</span></label><input class="input input-mono" id="gh-users" value="${esc((gh.allowed_users || []).join(', '))}" placeholder="octocat, your-github-handle" spellcheck="false" /></div>
+              <label class="check-row"><input type="checkbox" id="gh-enabled" ${gh.enabled ? 'checked' : ''} /><span><span class="cr-main">Enable “Sign in with GitHub”</span><span class="cr-sub">Adds a GitHub button to the login page. Disabling keeps the saved app credentials.</span></span></label>
+              <div class="hint" style="margin-bottom:12px">Create a <b>GitHub → Settings → Developer settings → OAuth Apps</b> application. Homepage URL: <code class="mono">${esc(st.base_url || '')}</code>. Authorization callback URL: the value above. Scope requested by Stratos: <code class="mono">read:user</code>. Password login for <code class="mono">admin</code> stays available as a fallback.</div>
+              <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn btn-primary" id="oauth-save">${icon('save')}Save GitHub OAuth</button></div>
+            </form>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><div><div class="card-title">${icon('globe')} Tailscale Serve <span class="badge ${ts.running ? 'green' : ts.installed ? 'amber' : 'gray'}" style="margin-left:4px"><span class="dot ${ts.running ? 'green' : ts.installed ? 'amber' : ''}"></span>${ts.running ? 'Running' : ts.installed ? 'Not connected' : 'Not installed'}</span></div><div class="card-sub">HTTPS certificate and tailnet-only exposure for Stratos on a dedicated port. Existing mappings are never modified.</div></div></div>
+          <div class="card-body">
+            ${ts.installed ? `<div class="info-rows" style="margin-bottom:12px">
+              <div class="info-row"><span class="k">Tailscale hostname</span><span class="v"><code class="mono" style="font-size:11.6px">${esc(ts.dns_name || ts.hostname || '—')}</code></span></div>
+              <div class="info-row"><span class="k">Tailnet IPv4</span><span class="v"><code class="mono" style="font-size:11.6px">${esc(ts.ipv4 || '—')}</code></span></div>
+              <div class="info-row"><span class="k">Stratos tailnet URL</span><span class="v">${tsOurs && ts.stratos_url ? `<a class="link mono" style="font-size:11.8px" href="${esc(ts.stratos_url)}" target="_blank" rel="noopener">${esc(ts.stratos_url)}</a> <button type="button" class="btn btn-ghost btn-icon btn-sm" data-copy="${esc(ts.stratos_url)}" title="Copy URL">${icon('copy')}</button>` : '<span class="dim">not enabled</span>'}</span></div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+              ${tsOurs ? `<button type="button" class="btn btn-danger" data-access-action="ts-disable">${icon('power')}Disable Stratos on Tailscale</button>` : `<button type="button" class="btn btn-primary" data-access-action="ts-enable" ${ts.running ? '' : 'disabled'}>${icon('globe')}Enable Tailscale Serve on :${esc(ts.port || 8443)}</button>`}
+              <span class="hint" style="margin:0;align-self:center">Adds <code class="mono">HTTPS :${esc(ts.port || 8443)} → 127.0.0.1:${esc(bind.port || 8080)}</code> over your tailnet only. No Funnel.</span>
+            </div>
+            ${(ts.serve || []).length ? `<div class="form-section-label">Current Tailscale Serve mappings on this host</div><div class="table-wrap" style="border:1px solid var(--border);border-radius:10px"><table class="data"><thead><tr><th>Port</th><th>Path</th><th>Proxies to</th><th>Exposure</th></tr></thead><tbody>${tsServeRows}</tbody></table></div>
+              ${(ts.serve || []).some((e) => e.funnel) ? `<div class="hint" style="color:#fde68a">${icon('triangle-alert')} A Funnel mapping is public to the internet. Stratos never enables Funnel for itself; manage other mappings with the Tailscale CLI.</div>` : ''}` : `<div class="hint">No Tailscale Serve mappings are configured on this host yet.</div>`}` : `<div class="empty sm"><div class="empty-ico">${icon('globe')}</div><h3>Tailscale CLI not found</h3><p>Install Tailscale on the Linux host and sign in (<code class="mono">tailscale up</code>), then reload this page.</p></div>`}
+            ${ts.error ? `<div class="hint" style="color:#fda4af;margin-top:8px">${esc(ts.error)}</div>` : ''}
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><div><div class="card-title">${icon('server')} Caddy reverse proxy <span class="badge ${ca.valid ? 'green' : ca.caddy_installed ? 'amber' : 'gray'}" style="margin-left:4px">${ca.valid ? 'Valid Caddyfile' : ca.caddy_installed ? 'Check Caddyfile' : 'Caddy not installed'}</span></div><div class="card-sub">Automatic HTTPS for a public domain, forwarding to 127.0.0.1:${esc(bind.port || 8080)}. Use Tailscale Serve instead if Stratos should stay off the public internet.</div></div></div>
+          <div class="card-body">
+            <form id="caddy-form" autocomplete="off" novalidate>
+              <div class="form-error" id="caddy-error">${icon('triangle-alert')}<span></span></div>
+              <div class="field"><label for="ac-domain">Public domain <span class="opt">A/AAAA record → this host · ports 80/443 reachable</span></label>
+                <div class="inline-row"><input class="input input-mono" id="ac-domain" placeholder="stratos.example.com" value="${esc(publicDomain)}" spellcheck="false" /><button type="submit" class="btn btn-primary fixed" id="caddy-save">${icon('save')}Save &amp; generate</button></div>
+              </div>
+            </form>
+            <div class="log-toolbar" style="margin-bottom:6px"><span>Generated <code class="mono" style="font-size:11px">data/Caddyfile</code></span><button type="button" class="btn btn-secondary btn-sm" data-copy-target="#caddyfile-pre">${icon('copy')}Copy Caddyfile</button></div>
+            <pre class="log-pre" id="caddyfile-pre">${esc(ca.content || '')}</pre>
+            <div class="hint" style="margin-top:8px">${ca.caddy_installed ? `Caddy found${ca.valid ? '' : ''}: <code class="mono">${esc(ca.path || 'data/Caddyfile')}</code> — run <code class="mono">caddy run --config ${esc(ca.path || 'data/Caddyfile')}</code>. Validation: ${esc(ca.validation || '')}` : 'Install Caddy, then run <code class="mono">caddy run --config data/Caddyfile</code>.'} If you use a domain, set the OAuth callback URL to <code class="mono">https://&lt;domain&gt;/api/auth/oauth/github/callback</code>.</div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><div><div class="card-title">${icon('activity')} Metrics &amp; log forwarding</div><div class="card-sub">Scrape Prometheus metrics for Grafana and mirror indexed logs to Loki.</div></div></div>
+          <div class="card-body">
+            <div class="info-rows" style="margin-bottom:12px">
+              <div class="info-row"><span class="k">Prometheus endpoint</span><span class="v"><code class="mono" id="metrics-url" style="font-size:11.6px">${esc(st.metrics.url)}</code> <button type="button" class="btn btn-ghost btn-icon btn-sm" data-copy-target="#metrics-url" title="Copy metrics URL">${icon('copy')}</button></span></div>
+              <div class="info-row"><span class="k">Metrics token</span><span class="v">${st.metrics.token_required ? '<span class="badge green">Required · Bearer token</span>' : '<span class="badge amber">Not required (local scrape)</span>'}</span></div>
+              <div class="info-row"><span class="k">Loki forwarding</span><span class="v">${st.loki.configured ? '<span class="badge green">Configured via STRATOS_LOKI_URL</span>' : '<span class="badge gray">Not configured</span>'}</span></div>
+            </div>
+            <div class="form-section-label">Prometheus scrape config (Grafana can use Prometheus as datasource)</div>
+            <pre class="log-pre" id="prom-config" style="max-height:none">${esc(promCfg)}</pre>
+            <div class="hint" style="margin-top:8px">Set <code class="mono">STRATOS_METRICS_TOKEN</code> to require <code class="mono">Authorization: Bearer …</code> on <code class="mono">/metrics</code> (restart Stratos to apply). Set <code class="mono">STRATOS_LOKI_URL</code> to push new log lines to Loki's <code class="mono">/loki/api/v1/push</code>; local search keeps working regardless. Persisted node history and indexed logs are retained 7 days. See <code class="mono">examples/monitoring/</code> for a Compose stack.</div>
+          </div>
+        </section>
+      </div>
+      <section class="card" style="margin-top:14px">
+        <div class="card-head"><div><div class="card-title">${icon('terminal')} Automation: CLI &amp; MCP server</div><div class="card-sub">Scripts, CI jobs and AI agents (OpenCode, Claude Desktop, Cursor) can drive Stratos through the bundled stdlib-only client and MCP server.</div></div></div>
+        <div class="card-body">
+          <div class="grid-half">
+            <div><div class="form-section-label">CLI examples</div><pre class="log-pre" style="max-height:none">${esc("cli/stratos status\ncli/stratos deploy cross-os-starter --name my-stack\ncli/stratos launch my-stack web --template nginx --publish\ncli/stratos build my-api --watch\ncli/stratos logs --search error --node linux\ncli/stratos jobs   # then: cli/stratos run-job <name>")}</pre></div>
+            <div><div class="form-section-label">MCP server config (stdio)</div><pre class="log-pre" style="max-height:none">${esc(mcpCfg)}</pre></div>
+          </div>
+          <div class="hint" style="margin-top:10px">The CLI and MCP server authenticate with <code class="mono">STRATOS_URL</code> + <code class="mono">STRATOS_USERNAME</code> + <code class="mono">STRATOS_PASSWORD</code> or <code class="mono">STRATOS_PASSWORD_FILE</code> (default: <code class="mono">data/admin-password.txt</code> next to the scripts). 24 tools are exposed, including <code class="mono">deploy_blueprint</code>, <code class="mono">launch_instance</code>, <code class="mono">search_logs</code>, <code class="mono">health_summary</code>, <code class="mono">run_job</code> and <code class="mono">start_build</code>.</div>
+        </div>
+      </section>`;
+
+    v.onsubmit = async (e) => {
+      const form = e.target;
+      if (!form) return;
+      if (form.id === 'oauth-form') {
+        e.preventDefault();
+        const errBox = $('#oauth-error'); errBox.classList.remove('show');
+        const ghBody = { client_id: $('#gh-client-id').value.trim(), allowed_users: $('#gh-users').value.trim(), enabled: $('#gh-enabled').checked };
+        const sec = $('#gh-secret').value.trim(); if (sec) ghBody.client_secret = sec;
+        const btn = $('#oauth-save'); setBtnBusy(btn, true);
+        try {
+          await api('/access/settings', { method: 'PATCH', body: { github_oauth: ghBody } });
+          toast(ghBody.enabled ? 'GitHub OAuth enabled — sign in with GitHub will appear on the login page' : 'GitHub OAuth settings saved', 'success');
+          await viewAccess(true);
+        } catch (err) { showFormError(errBox, err.message); setBtnBusy(btn, false); }
+      } else if (form.id === 'caddy-form') {
+        e.preventDefault();
+        const errBox = $('#caddy-error'); errBox.classList.remove('show');
+        const btn = $('#caddy-save'); setBtnBusy(btn, true);
+        try {
+          await api('/access/settings', { method: 'PATCH', body: { public_domain: $('#ac-domain').value.trim() } });
+          toast('Caddyfile saved', 'success'); await viewAccess(true);
+        } catch (err) { showFormError(errBox, err.message); setBtnBusy(btn, false); }
+      }
+    };
+    v.onclick = async (e) => {
+      const btn = e.target.closest('[data-access-action]');
+      if (!btn) return;
+      const action = btn.dataset.accessAction;
+      const enable = action === 'ts-enable';
+      const ok = await confirmDialog({
+        title: enable ? 'Enable Stratos on Tailscale Serve?' : 'Disable Stratos on Tailscale Serve?',
+        message: enable ? `Stratos will be reachable inside your tailnet at HTTPS port ${ts.port || 8443} through Tailscale Serve, proxying to 127.0.0.1:${bind.port || 8080}. Existing mappings on other ports (such as 443) are left untouched, and Funnel is not enabled for Stratos.`
+                      : `Removes only the STRATOS HTTPS :${ts.port || 8443} mapping. Other Tailscale Serve/Funnel mappings on this host stay as they are.`,
+        confirmLabel: enable ? 'Enable tailnet HTTPS' : 'Disable Stratos mapping', danger: !enable,
+      });
+      if (!ok) return;
+      setBtnBusy(btn, true);
+      try {
+        const res = await api('/access/tailscale/serve', { method: enable ? 'POST' : 'DELETE' });
+        toast(enable ? `Tailscale Serve enabled${res.stratos_url ? ' — ' + res.stratos_url : ''}` : 'Stratos Tailscale mapping removed', 'success', 5200);
+        await viewAccess(true);
+      } catch (err) { toast(err.message, 'error', 6500); setBtnBusy(btn, false); }
+    };
+    v.onchange = null; v.oninput = null;
+  }
+
+  async function viewAccess(soft = false) {
+    if (state.route !== 'access') return;
+    if (!soft) setLoading();
+    try {
+      const st = await api('/access/status');
+      if (state.route !== 'access') return;
+      state.access = st;
+      drawAccess();
+    } catch (err) {
+      if (soft) { toast(err.message, 'error'); return; }
+      throw err;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Register routes
   // ---------------------------------------------------------------------------
 
   routes.overview = { title: 'Mission control', view: viewOverview, tick: () => viewOverview(true), interval: 6000 };
   routes.blueprints = { title: 'Blueprints', view: viewBlueprints };
+  routes.builds = {
+    title: 'Builds', view: viewBuilds, interval: 3000,
+    tick: () => (state.route === 'builds' && (state.builds || []).some((b) => b.active || b.status === 'queued' || b.status === 'building') ? viewBuilds(true) : Promise.resolve()),
+  };
   routes.subsystems = { title: 'Subsystems', view: viewSubsystems };
   routes.instances = { title: 'Instances', view: viewInstances, tick: () => viewInstances(true), interval: 7000 };
   routes.services = { title: 'Services', view: viewServices, tick: () => viewServices(true), interval: 6000 };
@@ -3412,6 +3994,8 @@
   routes.health = { title: 'Health & alerts', view: viewHealth, tick: () => viewHealth(true), interval: 8000 };
   routes.scheduler = { title: 'Scheduler & backups', view: viewScheduler, tick: () => viewScheduler(true), interval: 10000 };
   routes.secrets = { title: 'Secrets', view: viewSecrets };
+  routes.access = { title: 'Access & SSO', view: viewAccess };
+  routes.logs = { title: 'Logs', view: viewLogs, tick: () => (state.logAuto ? viewLogs(true) : Promise.resolve()), interval: 5000 };
   routes['node/linux'] = { title: 'Linux node', view: (soft) => viewNode('linux', soft), tick: () => ((state.nodeTab.linux || 'overview') === 'overview' ? viewNode('linux', true) : Promise.resolve()), interval: 6000 };
   routes['node/windows'] = { title: 'Windows node', view: (soft) => viewNode('windows', soft), tick: () => ((state.nodeTab.windows || 'overview') === 'overview' ? viewNode('windows', true) : Promise.resolve()), interval: 6000 };
   routes.terminal = { title: 'Terminal', view: viewTerminal };

@@ -1054,6 +1054,33 @@ select.input option { background: #0d1523; color: var(--text); }
 }
 
 /* ==========================================================================
+   Builds, logs, access & SSO
+   ========================================================================== */
+
+.build-grid, .access-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.build-card { padding: 18px 19px 15px; display: flex; flex-direction: column; gap: 11px; }
+.build-repo { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-2); min-width: 0; flex-wrap: wrap; }
+.build-repo svg.icon { width: 14px; height: 14px; color: var(--text-3); flex: none; }
+.build-meta { display: flex; flex-direction: column; gap: 5px; font-size: 12.2px; color: var(--text-2); line-height: 1.55; overflow-wrap: anywhere; }
+.build-meta code { font-size: 11.2px; color: var(--text); }
+.access-grid .card { min-width: 0; }
+.access-grid .card-body { padding-top: 16px; }
+.range-tabs .pill-tab { height: 24px; padding: 0 8px; font-size: 11.2px; }
+.log-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.log-filters .input { width: auto; height: 36px; min-width: 130px; }
+.log-filters .search-box input { height: 36px; }
+.log-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 11px; font-size: 12px; color: var(--text-2); }
+.log-table td { vertical-align: top; padding-top: 9px; padding-bottom: 9px; }
+.log-msg { font-family: var(--mono); font-size: 11.6px; line-height: 1.55; color: #d3deee; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 780px; }
+.log-hl { background: rgba(251, 191, 36, 0.28); color: #fff3c4; border-radius: 3px; padding: 0 1px; }
+.access-grid .info-row .v code { white-space: normal; overflow-wrap: anywhere; }
+#caddyfile-pre { white-space: pre; overflow-x: auto; }
+
+@media (max-width: 1100px) {
+  .build-grid, .access-grid { grid-template-columns: 1fr; }
+}
+
+/* ==========================================================================
    Responsive
    ========================================================================== */
 
@@ -1115,3 +1142,7 @@ select.input option { background: #0d1523; color: var(--text); }
   .toast-root { left: 12px; right: 12px; align-items: stretch; }
   .toast { max-width: none; }
 }
+
+/* OAuth divider on login */
+.oauth-divider { display: flex; align-items: center; gap: 10px; margin: 16px 0 14px; color: var(--text-3); font-size: 11px; text-transform: uppercase; letter-spacing: 0.12em; }
+.oauth-divider::before, .oauth-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }

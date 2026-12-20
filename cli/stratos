@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Thin launcher for the Stratos CLI (stdlib-only; uses python3).
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "${PYTHON:-python3}" "${HERE}/stratos_cli.py" "$@"

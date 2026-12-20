@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import alerts, audit, cloud, config, db, root_helper, windows_node as win
+from . import alerts, audit, cloud, config, crypto, db, root_helper, secrets_store, windows_node as win
 
 BACKUP_DIR = config.DATA_DIR / "backups"
 WIN_BACKUP_ROOT = win.PROGRAM_DATA + r"\backups"
@@ -33,6 +33,7 @@ JOB_TYPES: dict[str, dict] = {
     "prune_docker": {"label": "Prune dangling Docker images", "desc": "Runs docker image prune -f on the Linux node", "icon": "box"},
     "restart_instance": {"label": "Restart an instance", "desc": "Stop and start a Linux container or Windows process", "icon": "rotate-cw"},
     "run_command": {"label": "Run a command", "desc": "Execute a shell or PowerShell command on Linux or Windows", "icon": "terminal"},
+    "offsite_backup": {"label": "Offsite backup (restic / rclone)", "desc": "Push backups and chosen paths to S3/B2/R2/SFTP/WebDAV or any rclone remote", "icon": "cloud-cog"},
 }
 
 
@@ -376,6 +377,58 @@ def _job_config(job_type: str, cfg: Any, existing: dict | None = None) -> dict:
         if not inst:
             raise SchedulerError("Choose an existing instance to restart", 422)
         out = {"instance_id": iid}
+    elif job_type == "offsite_backup":
+        tool = str(cfg.get("tool") or (existing or {}).get("tool") or "restic").lower()
+        if tool not in ("restic", "rclone"):
+            raise SchedulerError("Offsite tool must be restic or rclone", 422)
+        target = str(cfg.get("target") or (existing or {}).get("target") or "").strip()
+        if not target or len(target) > 500 or any(ord(c) < 32 for c in target):
+            raise SchedulerError("Repository / destination is required (for example s3:https://…/bucket or remote:bucket/path)", 422)
+        raw_env = cfg.get("env_secret_ids", (existing or {}).get("env_secret_ids", []))
+        if raw_env is None:
+            raw_env = []
+        if isinstance(raw_env, str):
+            raw_env = [x.strip() for x in raw_env.split(",") if x.strip()]
+        if not isinstance(raw_env, list):
+            raise SchedulerError("env_secret_ids must be a list", 422)
+        env_ids: list[str] = []
+        for sid in raw_env:
+            row = db.q1("SELECT id, name FROM secrets WHERE id = ?", (str(sid),))
+            if not row:
+                raise SchedulerError(f"Environment secret '{sid}' no longer exists", 422)
+            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", row["name"]):
+                raise SchedulerError(f"Secret name '{row['name']}' is not a valid environment variable name", 422)
+            env_ids.append(row["id"])
+        pwd_id = str(cfg.get("password_secret_id") or (existing or {}).get("password_secret_id") or "").strip() or None
+        if tool == "restic":
+            if not pwd_id:
+                raise SchedulerError("restic requires a password secret stored in Secrets", 422)
+            if not db.q1("SELECT 1 AS x FROM secrets WHERE id = ?", (pwd_id,)):
+                raise SchedulerError("The selected restic password secret no longer exists", 422)
+        else:
+            pwd_id = None
+        raw_paths = cfg.get("paths", (existing or {}).get("paths", []))
+        if isinstance(raw_paths, str):
+            raw_paths = [x.strip() for x in raw_paths.splitlines() if x.strip()]
+        if raw_paths is None:
+            raw_paths = []
+        if not isinstance(raw_paths, list) or len(raw_paths) > 20:
+            raise SchedulerError("paths must be a list of at most 20 absolute paths", 422)
+        paths: list[str] = []
+        for pth in raw_paths:
+            pt = str(pth).strip()
+            if not pt:
+                continue
+            if not pt.startswith("/") or ".." in pt.split("/") or len(pt) > 240 or any(ord(c) < 32 for c in pt):
+                raise SchedulerError(f"Offsite path '{pt}' must be absolute without '..'", 422)
+            paths.append(pt)
+        try:
+            keep = int(cfg.get("keep_last", (existing or {}).get("keep_last", 14)) or 0)
+        except (TypeError, ValueError) as exc:
+            raise SchedulerError("keep_last must be an integer", 422) from exc
+        if not (0 <= keep <= 365):
+            raise SchedulerError("keep_last must be between 0 (no forget) and 365", 422)
+        out = {"tool": tool, "target": target, "password_secret_id": pwd_id, "env_secret_ids": env_ids, "paths": paths, "keep_last": keep}
     elif job_type == "run_command":
         node = str(cfg.get("node") or (existing or {}).get("node") or "linux").lower()
         if node not in ("linux", "windows"):
@@ -468,6 +521,8 @@ def _execute_job(job: Any, run_id: str) -> str:
             raise SchedulerError("Instance no longer exists", 404)
         cloud.instance_action(cfg["instance_id"], "restart", "stratos-scheduler")
         return f"Instance '{inst['name']}' ({cfg['instance_id']}) restarted."
+    if jtype == "offsite_backup":
+        return _run_offsite(cfg)
     if jtype == "run_command":
         node = cfg["node"]
         command = cfg["command"]
@@ -495,6 +550,99 @@ def _execute_job(job: Any, run_id: str) -> str:
             raise SchedulerError(f"PowerShell command exited with code {code}:\n{_tail(output, 2500)}", 500)
         return _tail(output or "(no output)")
     raise SchedulerError("Unknown job type", 422)
+
+
+def _find_binary(name: str) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    for cand in (Path.home() / ".local/bin" / name, Path.home() / "bin" / name, config.BASE_DIR / "bin" / name, Path("/usr/local/bin") / name):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
+def _offsite_env(cfg: dict) -> dict[str, str]:
+    env = dict(os.environ)
+    for sid in cfg.get("env_secret_ids") or []:
+        row = db.q1("SELECT name, value_enc FROM secrets WHERE id = ?", (str(sid),))
+        if not row:
+            raise SchedulerError(f"Secret {sid} no longer exists", 400)
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", row["name"]):
+            raise SchedulerError(f"Secret name '{row['name']}' is not a valid environment variable", 400)
+        try:
+            env[row["name"]] = crypto.decrypt_text(row["value_enc"])
+        except crypto.CryptoError as exc:
+            raise SchedulerError(str(exc), 500) from exc
+    return env
+
+
+def _run_offsite(cfg: dict) -> str:
+    tool = cfg["tool"]
+    target = cfg["target"]
+    env = _offsite_env(cfg)
+    paths = cfg.get("paths") or [str(BACKUP_DIR)]
+    for pth in paths:
+        if not os.path.exists(pth):
+            raise SchedulerError(f"Offsite source path does not exist: {pth}", 400)
+    timeout = 600
+    if tool == "restic":
+        binary = _find_binary("restic")
+        if not binary:
+            raise SchedulerError("restic is not installed or not on PATH (put it in ~/.local/bin or /usr/local/bin)", 500)
+        pwd_row = db.q1("SELECT value_enc FROM secrets WHERE id = ?", (cfg["password_secret_id"],))
+        if not pwd_row:
+            raise SchedulerError("The restic password secret no longer exists", 400)
+        try:
+            env["RESTIC_PASSWORD"] = crypto.decrypt_text(pwd_row["value_enc"])
+        except crypto.CryptoError as exc:
+            raise SchedulerError(str(exc), 500) from exc
+        env["RESTIC_REPOSITORY"] = target
+        prefix = ""
+        probe = subprocess.run([binary, "cat", "config"], capture_output=True, text=True, timeout=60, env=env, encoding="utf-8", errors="replace")
+        if probe.returncode != 0:
+            try:
+                initp = subprocess.run([binary, "init"], capture_output=True, text=True, timeout=180, env=env, encoding="utf-8", errors="replace")
+            except subprocess.TimeoutExpired as exc:
+                raise SchedulerError("restic init timed out after 180s", 504) from exc
+            init_out = "\n".join(x for x in [(initp.stdout or "").strip(), (initp.stderr or "").strip()] if x)
+            if initp.returncode != 0:
+                raise SchedulerError(f"restic repository is not initialised and init failed (exit {initp.returncode}):\n{_tail(init_out, 1800)}", 500)
+            prefix = f"[restic] initialised repository at {target}\n{init_out}\n"
+        try:
+            proc = subprocess.run([binary, "backup", *paths, "--tag", "stratos"], capture_output=True, text=True, timeout=timeout, env=env, encoding="utf-8", errors="replace")
+        except subprocess.TimeoutExpired as exc:
+            raise SchedulerError(f"restic timed out after {timeout}s", 504) from exc
+        output = "\n".join(x for x in [(proc.stdout or "").strip(), (proc.stderr or "").strip()] if x)
+        if proc.returncode != 0:
+            raise SchedulerError(f"restic backup failed (exit {proc.returncode}):\n{_tail(output, 2500)}", 500)
+        summary = prefix + f"[restic] backup -> {target}\n{output}"
+        keep = int(cfg.get("keep_last") or 0)
+        if keep > 0:
+            try:
+                fp = subprocess.run([binary, "forget", "--keep-last", str(keep), "--prune"], capture_output=True, text=True, timeout=timeout, env=env, encoding="utf-8", errors="replace")
+            except subprocess.TimeoutExpired as exc:
+                raise SchedulerError(f"restic forget timed out after {timeout}s", 504) from exc
+            fout = "\n".join(x for x in [(fp.stdout or "").strip(), (fp.stderr or "").strip()] if x)
+            if fp.returncode != 0:
+                raise SchedulerError(f"restic backup succeeded but forget --prune failed (exit {fp.returncode}):\n{_tail(fout, 1500)}", 500)
+            summary += f"\n[restic] forget --keep-last {keep} --prune\n{fout}"
+        return summary
+    binary = _find_binary("rclone")
+    if not binary:
+        raise SchedulerError("rclone is not installed or not on PATH (put it in ~/.local/bin or /usr/local/bin)", 500)
+    lines = []
+    for pth in paths:
+        dest = f"{target.rstrip('/')}/{os.path.basename(pth.rstrip('/')) or 'root'}"
+        try:
+            proc = subprocess.run([binary, "copy", pth, dest], capture_output=True, text=True, timeout=timeout, env=env, encoding="utf-8", errors="replace")
+        except subprocess.TimeoutExpired as exc:
+            raise SchedulerError(f"rclone timed out after {timeout}s", 504) from exc
+        if proc.returncode != 0:
+            out = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+            raise SchedulerError(f"rclone copy {pth} -> {dest} failed (exit {proc.returncode}):\n{_tail(out, 2500)}", 500)
+        lines.append(f"[rclone] {pth} -> {dest}")
+    return "\n".join(lines)
 
 
 def run_job(job_id: str, trigger: str = "manual") -> dict:

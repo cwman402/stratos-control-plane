@@ -6,7 +6,7 @@ import secrets
 from pathlib import Path
 
 APP_NAME = "Stratos"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 WEB_DIR = BASE_DIR / "web"
@@ -44,6 +44,21 @@ LABEL_VOLUME = "stratos.volume"
 LABEL_SERVICE = "stratos.service"
 
 ADMIN_USERNAME = os.environ.get("STRATOS_ADMIN_USERNAME", "admin")
+
+
+def metrics_token() -> str:
+    """Optional bearer token for /metrics (empty means unauthenticated local scrape)."""
+    return os.environ.get("STRATOS_METRICS_TOKEN", "")
+
+
+def loki_url() -> str:
+    """Optional Loki base URL; when set, new log lines are also pushed to Loki."""
+    return os.environ.get("STRATOS_LOKI_URL", "").rstrip("/")
+
+
+def public_url() -> str:
+    """Optional public base URL (e.g. https://stratos.example.com) used for OAuth callbacks."""
+    return os.environ.get("STRATOS_PUBLIC_URL", "").rstrip("/")
 
 
 def admin_password() -> str:

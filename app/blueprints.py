@@ -13,6 +13,7 @@ from . import alerts, audit, cloud, config, db, health
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$")
 IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,180}$")
+BUILD_PLACEHOLDER_RE = re.compile(r"^\{\{build:([a-z0-9][a-z0-9-]{0,28}[a-z0-9])\}\}$")
 ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 COLORS = ("teal", "violet", "blue", "amber", "rose", "lime", "cyan", "orange")
 ICONS = ("blocks", "globe", "app-window", "terminal", "layers", "box", "server", "cloud-cog", "workflow", "router")
@@ -268,8 +269,8 @@ def normalize_definition(raw: Any) -> dict:
         }
         if node == "linux":
             image = str(inst.get("image") or "").strip()
-            if not IMAGE_RE.match(image):
-                raise BlueprintError(f"Instance '{name}': a valid container image is required", 422)
+            if not (IMAGE_RE.match(image) or BUILD_PLACEHOLDER_RE.match(image)):
+                raise BlueprintError(f"Instance '{name}': a valid container image (or {{build:<name>}} placeholder) is required", 422)
             command = str(inst.get("command") or "")
             if len(command) > 4000:
                 raise BlueprintError(f"Instance '{name}': command is too long", 422)
@@ -614,12 +615,39 @@ def _deploy(bp_id: str | None, bp_name: str | None, bp_title: str, definition: d
         raise BlueprintError(f"Deployment failed: {err}", status) from exc
 
 
-def deploy_blueprint(bp_id: str, data: dict, actor: str = "admin") -> dict:
+def resolve_build_images(definition: dict, overrides: dict[str, str] | None = None) -> dict:
+    """Replace {{build:<name>}} Linux image placeholders with built image tags."""
+    overrides = overrides or {}
+    defn = copy.deepcopy(definition)
+    for inst in defn.get("instances") or []:
+        if inst.get("node") != "linux":
+            continue
+        m = BUILD_PLACEHOLDER_RE.match(str(inst.get("image") or ""))
+        if not m:
+            continue
+        bname = m.group(1)
+        tag = overrides.get(bname)
+        if not tag:
+            row = db.q1(
+                "SELECT image_ref FROM builds WHERE name = ? AND status = 'succeeded' AND image_ref IS NOT NULL AND image_ref != ''",
+                (bname,),
+            )
+            tag = row["image_ref"] if row else None
+        if not tag:
+            raise BlueprintError(f"Blueprint needs build '{bname}' before it can be deployed. Create it under Builds and run it once.", 422)
+        if not IMAGE_RE.match(str(tag)):
+            raise BlueprintError(f"Built image tag for '{bname}' is invalid", 500)
+        inst["image"] = str(tag)
+    return defn
+
+
+def deploy_blueprint(bp_id: str, data: dict, actor: str = "admin", image_override: dict[str, str] | None = None) -> dict:
     bp = get_blueprint(bp_id)
     sub_name = cloud.validate_name(data.get("subsystem_name") or bp["name"], "Subsystem name")
     description = str(data.get("description") if data.get("description") is not None else bp["description"])[:280]
     cidr = data.get("cidr") or None
-    result = _deploy(bp["id"], bp["name"], bp["title"], bp["definition"], sub_name, description, actor, cidr=cidr)
+    definition = resolve_build_images(bp["definition"], image_override)
+    result = _deploy(bp["id"], bp["name"], bp["title"], definition, sub_name, description, actor, cidr=cidr)
     audit.log_event("blueprint.deploy", f"{bp['title']} ({bp['id']})", "ok", f"Deployed as subsystem {sub_name}", result.get("subsystem_id"), actor)
     return result
 

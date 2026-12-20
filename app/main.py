@@ -1,6 +1,7 @@
 """Stratos control plane — FastAPI application and HTTP API."""
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -12,13 +13,14 @@ from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import (
-    alerts, audit, auth, blueprints, cloud, config, db, files_api, gateway, health as health_mod, linux_node,
-    metrics_hub, node_extras, root_helper, scheduler, secrets_store, terminal, windows_node as win,
+    access, alerts, audit, auth, blueprints, builds, cloud, config, db, files_api, gateway, health as health_mod,
+    linux_node, logs_store, metrics_exporter, metrics_hub, node_extras, root_helper, scheduler, secrets_store,
+    terminal, windows_node as win,
 )
 
 # ---------------------------------------------------------------------------
@@ -165,6 +167,26 @@ class FirewallActionIn(BaseModel):
     action: Literal["enable", "disable"]
 
 
+class BuildIn(BaseModel):
+    name: str
+    repo_url: str
+    ref: str = "main"
+    dockerfile: str = "Dockerfile"
+    context_dir: str = "."
+    deploy_blueprint_id: str | None = None
+    deploy_subsystem_prefix: str | None = None
+
+
+class BuildPatch(BaseModel):
+    name: str | None = None
+    repo_url: str | None = None
+    ref: str | None = None
+    dockerfile: str | None = None
+    context_dir: str | None = None
+    deploy_blueprint_id: str | None = None
+    deploy_subsystem_prefix: str | None = None
+
+
 class ActionIn(BaseModel):
     action: Literal["start", "stop", "restart"]
 
@@ -215,6 +237,8 @@ async def lifespan(app: FastAPI):
     metrics_hub.start()
     health_mod.start()
     scheduler.start()
+    builds.mark_interrupted()
+    logs_store.start()
     print("\n  STRATOS control plane is ready")
     print(f"  URL: {config.HOST}:{config.PORT}  ·  admin password file: {config.PASSWORD_FILE}")
     print("  Log in with user 'admin' and the password stored in that file.\n")
@@ -278,6 +302,16 @@ async def alert_error_handler(request: Request, exc: alerts.AlertError):
 @app.exception_handler(scheduler.SchedulerError)
 async def scheduler_error_handler(request: Request, exc: scheduler.SchedulerError):
     return JSONResponse({"detail": exc.message, "error": "scheduler_error"}, status_code=exc.status)
+
+
+@app.exception_handler(builds.BuildError)
+async def build_error_handler(request: Request, exc: builds.BuildError):
+    return JSONResponse({"detail": exc.message, "error": "build_error"}, status_code=exc.status)
+
+
+@app.exception_handler(access.AccessError)
+async def access_error_handler(request: Request, exc: access.AccessError):
+    return JSONResponse({"detail": exc.message, "error": "access_error"}, status_code=exc.status)
 
 
 @app.exception_handler(Exception)
@@ -985,6 +1019,131 @@ def windows_startup(refresh: bool = False, user: str = Depends(auth.require_user
 @app.get("/api/nodes/windows/updates")
 def windows_updates(refresh: bool = False, user: str = Depends(auth.require_user)) -> dict:
     return node_extras.windows_updates(force=refresh)
+
+
+# ---------------------------------------------------------------------------
+# Builds, webhooks, metrics, logs and remote access
+# ---------------------------------------------------------------------------
+
+@app.get("/api/builds")
+def get_builds(user: str = Depends(auth.require_user)) -> dict:
+    return {"builds": builds.list_builds()}
+
+
+@app.post("/api/builds")
+def post_build(body: BuildIn, user: str = Depends(auth.require_user)) -> dict:
+    return builds.create_build(body.model_dump(), user)
+
+
+@app.patch("/api/builds/{build_id}")
+def patch_build(build_id: str, body: BuildPatch, user: str = Depends(auth.require_user)) -> dict:
+    return builds.update_build(build_id, body.model_dump(exclude_unset=True), user)
+
+
+@app.delete("/api/builds/{build_id}")
+def remove_build(build_id: str, user: str = Depends(auth.require_user)) -> dict:
+    return builds.delete_build(build_id, user)
+
+
+@app.get("/api/builds/{build_id}")
+def get_one_build(build_id: str, user: str = Depends(auth.require_user)) -> dict:
+    return builds.get_build(build_id)
+
+
+@app.post("/api/builds/{build_id}/build")
+def run_build(build_id: str, user: str = Depends(auth.require_user)) -> dict:
+    return builds.start_build(build_id, "manual", user)
+
+
+@app.post("/api/builds/{build_id}/rotate-webhook")
+def rotate_build_webhook(build_id: str, user: str = Depends(auth.require_user)) -> dict:
+    return builds.rotate_webhook_secret(build_id, user)
+
+
+@app.post("/api/hooks/github/{build_id}")
+async def github_webhook(build_id: str, request: Request) -> dict:
+    raw = await request.body()
+    return builds.handle_github_webhook(build_id, request.headers, raw)
+
+
+@app.get("/metrics")
+def prometheus_metrics(request: Request) -> Response:
+    token = config.metrics_token()
+    if token:
+        supplied = ""
+        authz = request.headers.get("authorization") or ""
+        if authz.lower().startswith("bearer "):
+            supplied = authz[7:].strip()
+        if not supplied:
+            supplied = request.query_params.get("token") or ""
+        if not hmac.compare_digest(supplied, token):
+            return JSONResponse({"detail": "Metrics token required"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+    return Response(metrics_exporter.render_metrics(), media_type="text/plain; version=0.0.4; charset=utf-8")
+
+
+@app.get("/api/metrics/history")
+def metrics_history(node: str = "linux", minutes: int = Query(60, ge=5, le=10080), user: str = Depends(auth.require_user)) -> dict:
+    try:
+        return metrics_hub.persisted_history(node, minutes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/logs/search")
+def search_logs(q: str = "", node: str | None = None, source: str | None = None, instance_id: str | None = None,
+                subsystem_id: str | None = None, limit: int = Query(100, ge=1, le=300), minutes: int = Query(1440, ge=1, le=10080),
+                user: str = Depends(auth.require_user)) -> dict:
+    return logs_store.search(q=q, node=node, source=source, instance_id=instance_id, subsystem_id=subsystem_id, limit=limit, minutes=minutes)
+
+
+@app.get("/api/logs/sources")
+def log_sources(user: str = Depends(auth.require_user)) -> dict:
+    return {"sources": logs_store.sources()}
+
+
+@app.get("/api/auth/providers")
+def auth_providers() -> dict:
+    return {"github_oauth": access.oauth_public_enabled()}
+
+
+@app.get("/api/auth/oauth/github/start")
+def github_oauth_start(request: Request) -> RedirectResponse:
+    return access.oauth_start(request)
+
+
+@app.get("/api/auth/oauth/github/callback")
+def github_oauth_callback(request: Request, code: str | None = None, state: str | None = None, error: str | None = None) -> RedirectResponse:
+    return access.oauth_callback(request, code, state, error)
+
+
+@app.get("/api/access/status")
+def access_status(request: Request, user: str = Depends(auth.require_user)) -> dict:
+    return access.access_status(request)
+
+
+@app.get("/api/access/settings")
+def access_settings_get(request: Request, user: str = Depends(auth.require_user)) -> dict:
+    return access.public_view(request)
+
+
+@app.patch("/api/access/settings")
+def access_settings_patch(body: dict[str, Any], request: Request, user: str = Depends(auth.require_user)) -> dict:
+    return access.update_settings(body, request, user)
+
+
+@app.post("/api/access/tailscale/serve")
+def tailscale_serve_enable(user: str = Depends(auth.require_user)) -> dict:
+    return access.tailscale_enable(user)
+
+
+@app.delete("/api/access/tailscale/serve")
+def tailscale_serve_disable(user: str = Depends(auth.require_user)) -> dict:
+    return access.tailscale_disable(user)
+
+
+@app.get("/api/access/caddyfile")
+def access_caddyfile(user: str = Depends(auth.require_user)) -> dict:
+    return access.caddyfile()
 
 
 # ---------------------------------------------------------------------------

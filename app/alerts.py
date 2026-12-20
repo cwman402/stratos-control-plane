@@ -17,6 +17,7 @@ CHANNEL_TYPES = ("webhook", "slack", "discord", "telegram", "ntfy")
 ALERT_EVENTS = (
     "all", "service.down", "service.recovered", "auto.restart", "job.failed", "job.succeeded",
     "deployment.succeeded", "deployment.failed", "deployment.rollback", "backup.restore",
+    "build.succeeded", "build.failed",
 )
 _lock = threading.RLock()
 
