@@ -1,0 +1,31 @@
+# Runtime data — never commit (database, admin password, vault key, API keys, backups, logs, PID)
+data/
+data-*/
+*.db
+*.sqlite
+*.sqlite3
+*.key
+*.pem
+*.log
+.env
+.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

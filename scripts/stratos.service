@@ -1,0 +1,29 @@
+# Stratos control plane — example systemd unit.
+#
+# Stratos only needs an unprivileged user account that owns this folder. The
+# user must be in the "docker" group (Linux containers) and WSL interop must be
+# available (Windows node).
+#
+# 1. Replace the placeholders below (youruser, /opt/stratos, /opt/stratos/.venv/bin/python).
+# 2. sudo cp scripts/stratos.service /etc/systemd/system/stratos.service
+# 3. sudo systemctl daemon-reload
+# 4. sudo systemctl enable --now stratos
+
+[Unit]
+Description=Stratos local cloud control plane
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+User=youruser
+Group=youruser
+WorkingDirectory=/opt/stratos
+Environment=STRATOS_HOST=127.0.0.1
+Environment=STRATOS_PORT=8080
+ExecStart=/opt/stratos/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8080
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
