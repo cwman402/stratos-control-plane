@@ -524,3 +524,5 @@ Bundled frontend assets (xterm.js, xterm addon-fit, Lucide icons, Inter, JetBrai
 ## License
 
 MIT — see [LICENSE](LICENSE). Copyright (c) 2026 cwman402.
+
+![Stratos Control Plane](Stratos.jpg)
