@@ -5,6 +5,7 @@ import copy
 import json
 import re
 import secrets
+import shlex
 import threading
 import time
 from typing import Any
@@ -210,12 +211,18 @@ def normalize_definition(raw: Any) -> dict:
             raise BlueprintError("Each volume must be an object", 422)
         name = _norm_name(v.get("name"), "Volume name")
         node = str(v.get("node") or "linux").lower()
-        if node not in ("linux", "windows"):
-            raise BlueprintError("Volume node must be linux or windows", 422)
+        if node not in ("linux", "windows", "shared"):
+            raise BlueprintError("Volume node must be linux, windows or shared", 422)
         if name in vol_names:
             raise BlueprintError(f"Duplicate volume name '{name}' in blueprint", 422)
         vol_names[name] = node
-        volumes_out.append({"name": name, "node": node})
+        entry = {"name": name, "node": node}
+        if node == "shared":
+            drive = str(v.get("drive") or "T").strip().rstrip(":\\/").upper()
+            if not re.match(r"^[A-Z]$", drive):
+                raise BlueprintError(f"Volume '{name}': shared drive must be a single Windows drive letter", 422)
+            entry["drive"] = drive
+        volumes_out.append(entry)
     if len(volumes_out) > quota["quota_volumes"]:
         raise BlueprintError(f"Blueprint defines {len(volumes_out)} volume(s) but quota_volumes is {quota['quota_volumes']}", 422)
 
@@ -276,17 +283,28 @@ def normalize_definition(raw: Any) -> dict:
                 raise BlueprintError(f"Instance '{name}': command is too long", 422)
             if publish and port is None:
                 raise BlueprintError(f"Instance '{name}': a container port is required when publish_service is true", 422)
+            host_network = bool(inst.get("host_network", False))
+            command_mode = str(inst.get("command_mode") or "shell").lower()
+            if command_mode not in ("shell", "argv"):
+                raise BlueprintError(f"Instance '{name}': command_mode must be shell or argv", 422)
+            if command_mode == "argv" and command.strip():
+                try:
+                    if not shlex.split(command):
+                        raise ValueError("empty command")
+                except ValueError as exc:
+                    raise BlueprintError(f"Instance '{name}': command could not be parsed as argv: {exc}", 422) from exc
             volume = inst.get("volume")
             if volume:
                 volume = str(volume)
                 if volume not in vol_names:
                     raise BlueprintError(f"Instance '{name}': volume '{volume}' is not declared in volumes", 422)
-                if vol_names[volume] != "linux":
-                    raise BlueprintError(f"Instance '{name}': only Linux volumes can be attached to Linux containers", 422)
+                if vol_names[volume] not in ("linux", "shared"):
+                    raise BlueprintError(f"Instance '{name}': only Linux or shared-drive volumes can be attached to Linux containers", 422)
             mount_path = str(inst.get("mount_path") or "/data")
             if volume and (not mount_path.startswith("/") or mount_path == "/" or ".." in mount_path.split("/") or ":" in mount_path):
                 raise BlueprintError(f"Instance '{name}': mount_path must be a safe absolute path", 422)
-            item.update({"kind": "container", "image": image, "template": str(inst.get("template") or "custom")[:40], "command": command})
+            item.update({"kind": "container", "image": image, "template": str(inst.get("template") or "custom")[:40], "command": command,
+                         "command_mode": command_mode, "host_network": host_network})
             if volume:
                 item.update({"volume": volume, "mount_path": mount_path})
         else:
@@ -302,8 +320,14 @@ def normalize_definition(raw: Any) -> dict:
                 item["port"] = None  # auto-assigned at deploy time
             elif publish and port is None:
                 raise BlueprintError(f"Instance '{name}': a listen port is required to publish a custom Windows command", 422)
-            if inst.get("volume"):
-                raise BlueprintError(f"Instance '{name}': Windows volumes are not attached to supervised processes", 422)
+            volume = inst.get("volume")
+            if volume:
+                volume = str(volume)
+                if volume not in vol_names:
+                    raise BlueprintError(f"Instance '{name}': volume '{volume}' is not declared in volumes", 422)
+                if vol_names[volume] not in ("windows", "shared"):
+                    raise BlueprintError(f"Instance '{name}': only Windows or shared-drive volumes can be attached to Windows processes", 422)
+                item["volume"] = volume
             item.update({"kind": "process", "image": "powershell-http-echo" if template == "echo" else "powershell", "template": template, "command": command})
         if inst.get("health") is not None:
             if not publish:
@@ -416,7 +440,11 @@ def save_from_subsystem(sid: str, data: dict, actor: str = "admin") -> dict:
         "color": sub["color"],
         "quota": {"quota_vcpu": float(sub["quota_vcpu"]), "quota_memory_mb": int(sub["quota_memory_mb"]),
                   "quota_instances": int(sub["quota_instances"]), "quota_volumes": int(sub["quota_volumes"])},
-        "volumes": [{"name": v["name"], "node": v["node"]} for v in vols.values()],
+        "volumes": [
+            ({"name": v["name"], "node": v["node"]} |
+             ({"drive": str(v["windows_path"] or "T")[0].upper()} if v["node"] == "shared" else {}))
+            for v in vols.values()
+        ],
         "instances": [],
     }
     for inst in db.q("SELECT * FROM instances WHERE subsystem_id = ? ORDER BY created_at", (sid,)):
@@ -442,6 +470,9 @@ def save_from_subsystem(sid: str, data: dict, actor: str = "admin") -> dict:
         if inst["node"] == "linux":
             item["image"] = inst["image"]
             item["command"] = inst["command"] or ""
+            item["command_mode"] = inst["command_mode"] if "command_mode" in inst.keys() else "shell"
+            if "host_network" in inst.keys() and inst["host_network"]:
+                item["host_network"] = True
             if inst["volume_id"] and inst["volume_id"] in vols:
                 item["volume"] = vols[inst["volume_id"]]["name"]
                 item["mount_path"] = inst["mount_path"] or "/data"
@@ -450,6 +481,8 @@ def save_from_subsystem(sid: str, data: dict, actor: str = "admin") -> dict:
         else:
             if inst["command"]:
                 item["command"] = inst["command"]
+            if inst["volume_id"] and inst["volume_id"] in vols:
+                item["volume"] = vols[inst["volume_id"]]["name"]
             if inst["host_port"] is not None and item["publish_service"]:
                 item["port"] = int(inst["host_port"])
         if svc:
@@ -551,7 +584,10 @@ def _deploy(bp_id: str | None, bp_name: str | None, bp_title: str, definition: d
         api_key = sub.get("api_key")
         vol_ids: dict[str, str] = {}
         for v in defn.get("volumes", []):
-            vol = cloud.create_volume({"subsystem_id": sid, "name": v["name"], "node": v["node"]}, actor)
+            vol_payload = {"subsystem_id": sid, "name": v["name"], "node": v["node"]}
+            if v.get("drive"):
+                vol_payload["drive"] = v["drive"]
+            vol = cloud.create_volume(vol_payload, actor)
             vol_ids[v["name"]] = vol["id"]
             result["volumes"].append({"name": v["name"], "id": vol["id"], "node": v["node"]})
         for item in defn.get("instances", []):
@@ -565,11 +601,16 @@ def _deploy(bp_id: str | None, bp_name: str | None, bp_title: str, definition: d
             if item["node"] == "linux":
                 lp["image"] = item["image"]
                 lp["command"] = item.get("command") or ""
+                lp["command_mode"] = item.get("command_mode") or "shell"
+                if item.get("host_network"):
+                    lp["host_network"] = True
                 if item.get("volume"):
                     lp["volume_id"] = vol_ids[item["volume"]]
                     lp["mount_path"] = item.get("mount_path") or "/data"
             else:
                 lp["command"] = item.get("command") or ""
+                if item.get("volume"):
+                    lp["volume_id"] = vol_ids[item["volume"]]
             inst = cloud.launch_instance(lp, actor)
             rec = {
                 "id": inst["id"], "name": inst["name"], "node": inst["node"], "status": inst["status"],

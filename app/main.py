@@ -18,8 +18,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import (
-    access, alerts, audit, auth, blueprints, builds, cloud, config, db, files_api, gateway, health as health_mod,
-    linux_node, logs_store, metrics_exporter, metrics_hub, node_extras, root_helper, scheduler, secrets_store,
+    access, alerts, audit, auth, blueprints, builds, cloud, config, db, discovery, files_api, gateway, health as health_mod,
+    linux_node, logs_store, metrics_exporter, metrics_hub, node_extras, recovery, root_helper, scheduler, secrets_store,
     terminal, windows_node as win,
 )
 
@@ -60,6 +60,8 @@ class VolumeIn(BaseModel):
     subsystem_id: str
     name: str
     node: str = "linux"
+    drive: str | None = None
+    base_path: str | None = None
 
 
 class InstanceIn(BaseModel):
@@ -78,6 +80,35 @@ class InstanceIn(BaseModel):
     publish_service: bool = False
     volume_id: str | None = None
     mount_path: str | None = None
+    host_network: bool = False
+    command_mode: str = "shell"
+
+
+class DiscoveryLaunchIn(BaseModel):
+    item_id: str
+    mode: str = "instance"
+    subsystem_id: str | None = None
+    subsystem_name: str | None = None
+    subsystem_description: str | None = None
+    name: str | None = None
+    node: str | None = None
+    image: str | None = None
+    command: str | None = None
+    command_mode: str | None = None
+    template: str | None = None
+    host_network: bool | None = None
+    publish_service: bool | None = None
+    port: int | None = None
+    cpu: float | None = None
+    memory_mb: int | None = None
+    env: dict[str, Any] | None = None
+    volume_id: str | None = None
+    mount_path: str | None = None
+    secret_ids: list[str] | None = None
+    quota_vcpu: float | None = None
+    quota_memory_mb: int | None = None
+    quota_instances: int | None = None
+    quota_volumes: int | None = None
 
 
 class SecretIn(BaseModel):
@@ -239,6 +270,7 @@ async def lifespan(app: FastAPI):
     scheduler.start()
     builds.mark_interrupted()
     logs_store.start()
+    recovery.start()
     print("\n  STRATOS control plane is ready")
     print(f"  URL: {config.HOST}:{config.PORT}  ·  admin password file: {config.PASSWORD_FILE}")
     print("  Log in with user 'admin' and the password stored in that file.\n")
@@ -503,6 +535,14 @@ def systemd_action(body: SystemdActionIn, user: str = Depends(auth.require_user)
     return res
 
 
+@app.get("/api/nodes/windows/drives")
+def windows_drives(user: str = Depends(auth.require_user)) -> dict:
+    try:
+        return {"drives": win.windows_drives(force=True)}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not list Windows drives: {exc}") from exc
+
+
 @app.get("/api/nodes/windows/services")
 def windows_services(refresh: bool = False, user: str = Depends(auth.require_user)) -> dict:
     try:
@@ -561,6 +601,11 @@ def remove_subsystem(sid: str, force: bool = False, user: str = Depends(auth.req
 # Volume routes
 # ---------------------------------------------------------------------------
 
+@app.get("/api/recovery")
+def get_recovery(user: str = Depends(auth.require_user)) -> dict:
+    return recovery.status()
+
+
 @app.get("/api/volumes")
 def get_volumes(user: str = Depends(auth.require_user)) -> dict:
     return {"volumes": cloud.list_volumes()}
@@ -579,6 +624,20 @@ def remove_volume(vid: str, user: str = Depends(auth.require_user)) -> dict:
 # ---------------------------------------------------------------------------
 # Instance routes
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Discovery & Create
+# ---------------------------------------------------------------------------
+
+@app.get("/api/discovery")
+def get_discovery(force: bool = False, user: str = Depends(auth.require_user)) -> dict:
+    return discovery.scan(force=force)
+
+
+@app.post("/api/discovery/launch")
+def post_discovery_launch(body: DiscoveryLaunchIn, user: str = Depends(auth.require_user)) -> dict:
+    return discovery.launch(body.model_dump(exclude_none=True), user)
+
 
 @app.get("/api/instances")
 def get_instances(user: str = Depends(auth.require_user)) -> dict:

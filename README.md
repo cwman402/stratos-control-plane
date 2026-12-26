@@ -1,528 +1,404 @@
 # Stratos — Infrastructure Control Plane
 
-**One web interface for your Linux and Windows machines: run containers and processes, publish services across both systems, build Docker images from Git, search logs, and create AWS-style sub-systems with quotas, API keys, secrets, health checks, SSO and scheduled/offsite backups.**
+**One web interface for total control of your Linux and Windows machines, with services wired between them and AWS-style sub-systems you can create in seconds.**
 
-Stratos is a self-hosted DevOps control plane built for a Linux host plus a Windows host reachable through WSL interoperability. It is a single FastAPI process backed by SQLite, with a dependency-free web UI, a stdlib-only CLI and an MCP server for AI agents. It is released under the **MIT License** (see [License](#license)).
+Stratos is a self-hosted DevOps control plane that runs inside WSL2 and talks to both sides of your machine:
 
-## Highlights
+- **Linux node** (`cman-r9`, Ubuntu 24.04) — Docker via the Docker socket, real PTY bash, systemd, processes, files, and an opt-in **root shell / root file mode** through a short-lived privileged helper container.
+- **Windows node** (`CMAN-R9`, Windows 11) — services, processes, files, and supervised PowerShell workloads through WSL interoperability (`powershell.exe`).
+- **Cross-OS service fabric** — one HTTP gateway at `/gw/<subsystem>/<service>/` that routes to Linux containers and Windows processes, and probes every route from *both* operating systems.
+- **Subsystems** — isolated “accounts” with their own Docker network/CIDR, Windows workspace, hard quotas, gateway routes and a hashed API key.
+- **Discovery & Create** — scans the local Linux node (systemd services, Docker containers/images, desktop apps, snap/flatpak) and Windows node (services, installed programs) and launches any discovered item as a new subsystem or as an instance inside an existing one.
+- **Blueprints & deployments** — one-click cross-OS stacks (Nginx, API + worker, Windows automation lab, or custom/imported JSON), deployment history and **rollback/redeploy** from the stored definition.
+- **Secrets vault** — write-only values encrypted at rest, injected into Linux containers and Windows processes as environment variables at launch.
+- **Health checks, self-healing & alerts** — scheduled HTTP/TCP probes per service, incident timeline, automatic instance restart after a failure threshold, and notifications to webhooks, Slack, Discord, Telegram or ntfy.
+- **Scheduler & backups** — cron-style jobs for volume/database backups, restarts, Docker hygiene, history cleanup and commands on either host, with run output and one-click restore.
 
-- **Mission control** — live CPU / memory / disk telemetry with persisted 1h / 6h / 24h history, process counts, service-fabric map, subsystem quota usage and audit feed for both nodes.
-- **Subsystems** — isolated “accounts”, each with its own Docker bridge network, Windows workspace, hard quotas (vCPU, memory, instances, volumes), gateway routes and a hashed API key.
-- **Blueprints & deployments** — one-click cross-OS stacks, custom JSON blueprints, “save subsystem as blueprint”, deployment history and rollback/redeploy. Instance images can reference a build with `{{build:<name>}}`.
-- **Instances** — Docker containers on Linux and supervised PowerShell processes on Windows, with start / stop / restart, logs and health checks.
-- **Git builds & pipelines** — connect a Git repository and Dockerfile, build versioned images (`stratos/<name>:vN`) from the UI, GitHub push webhooks (HMAC) or CI tokens, and optionally auto-deploy a blueprint as a fresh versioned subsystem after every successful build.
-- **Cross-OS gateway** — every published instance gets a route at `/gw/<subsystem>/<service>/`, authenticated by session or subsystem API key, and is probed from both Linux and Windows.
-- **Secrets vault** — write-only encrypted values injected into workloads as environment variables at launch.
-- **Health checks, self-healing & alerts** — scheduled HTTP/TCP probes, incident timeline, automatic restarts, and notifications to webhooks, Slack, Discord, Telegram or ntfy.
-- **Scheduler & backups** — cron-style jobs for volume and database backups, restores, restarts, Docker cleanup, history cleanup and commands on either host.
-- **Offsite backups** — scheduled `restic` (encrypted, deduplicated snapshots with automatic repository init and retention/prune) or `rclone` copies of `data/backups` or custom absolute paths to S3/B2/R2/SFTP/WebDAV/any remote.
-- **Logs & search** — background log shipper indexes workload and build logs (7-day retention), with a Logs page for substring search, node/source/time filters and optional Loki forwarding.
-- **Prometheus metrics & Grafana** — `/metrics` endpoint with about 40 metric families, optional bearer token, persisted node history, and an example Prometheus + Loki + Grafana stack in `examples/monitoring/`.
-- **Remote access & SSO** — GitHub OAuth login with a username allowlist, Tailscale Serve for tailnet-only HTTPS on a dedicated port, and Caddyfile generation/validation for a public domain.
-- **Deep Linux & Windows control** — services/systemd, processes, terminals, files, listening ports, firewalls, systemd timers/cron, Task Scheduler, Windows Event Viewer, startup items, package/hotfix inventory, users/SSH keys and disk usage.
-- **CLI & MCP server** — operate Stratos from a terminal or expose 24 tools to MCP-compatible AI clients (OpenCode, Claude Desktop, Cursor, …) with the stdlib-only scripts in `cli/`.
-- **Audit trail** — launches, actions, probes, root operations, file writes, secret rotations, deployments, job runs, builds, access changes and alert deliveries are recorded.
+![Stratos overview](docs/screenshots/overview.png)
+
+More screenshots: [login](docs/screenshots/login.png) · [blueprints](docs/screenshots/blueprints.png) · [subsystems](docs/screenshots/subsystems.png) · [instances](docs/screenshots/instances.png) · [services](docs/screenshots/services.png) · [health checks](docs/screenshots/health.png) · [alerts](docs/screenshots/alerts.png) · [scheduler & backups](docs/screenshots/scheduler.png) · [secrets](docs/screenshots/secrets.png) · [Linux node](docs/screenshots/linux-node.png) · [Linux network](docs/screenshots/linux-network.png) · [Linux automation](docs/screenshots/linux-automation.png) · [Linux maintenance](docs/screenshots/linux-maintenance.png) · [Windows node](docs/screenshots/windows-node.png) · [Windows firewall](docs/screenshots/windows-network.png) · [Windows tasks](docs/screenshots/windows-tasks.png) · [Windows events](docs/screenshots/windows-maintenance.png) · [terminal](docs/screenshots/terminal.png)
+
+---
+
+## It is running right now
+
+| | |
+|---|---|
+| **URL** | http://127.0.0.1:8080 (also reachable from the Windows side at http://localhost:8080) |
+| **Username** | `admin` |
+| **Password** | stored in `data/admin-password.txt` (mode `0600`; kept in sync when you change it from the UI) |
+| **Project folder** | `/home/cman/stratos` |
+| **Demo API keys** | `data/demo-api-keys.txt` (for the seeded demo services) |
+| **Stop** | `kill "$(cat /home/cman/stratos/data/server.pid)"` |
+| **Start again** | `cd /home/cman/stratos && ./run.sh` or `nohup ./run.sh > data/server.log 2>&1 &` |
+
+### Seeded demo
+
+The database was seeded through Stratos' own API so the dashboard is alive on first load:
+
+- **Subsystem `demo-cloud`** (`172.30.1.0/24`, teal) with:
+  - `web` — `nginx:alpine` container on Linux (seeded as `web-edge` and re-launched from the UI), 0.25 vCPU / 256 MB, port 80 published, volume `app-data` attached, gateway route `/gw/sub-b54139/web/`.
+  - `win-echo` — supervised PowerShell HTTP echo process on Windows, 0.25 vCPU / 256 MB, auto-assigned port, gateway route `/gw/sub-b54139/win-echo/`.
+  - Both services are verified reachable from Linux **and** Windows.
+- **Subsystem `sandbox`** (`172.30.2.0/24`, violet) — empty, ready for experiments with a 2 vCPU / 2 GB quota.
+- Volume **`app-data`** — a Docker volume attached to `web`.
+
+The demo is disposable: delete it from **Subsystems** (force teardown removes instances, services, volumes, network and Windows workspace).
+
+---
+
+## Feature tour
+
+### Mission control (Overview)
+- Live host telemetry for both nodes: CPU, memory, disk, processes, uptime, IPs and sampling charts.
+- Counts for subsystems, running instances, gateway services and verified cross-OS links.
+- Interactive **service fabric** diagram (Linux ↔ Stratos gateway ↔ Windows) and recent audit feed.
+- Quick actions and subsystem quota utilization.
+
+### Subsystems (AWS-style sub-systems)
+Create as many isolated environments as you like. Each one gets:
+
+| Resource | Linux side | Windows side |
+|---|---|---|
+| Network / namespace | Docker bridge network `stratos-<id>` with its own CIDR (`172.30.x.0/24` or custom `/16`–`/28`) | Workspace `C:\ProgramData\Stratos\subsystems\<id>` |
+| Identity | Subsystem ID `sub-xxxxxx` | same |
+| Quota | vCPU, memory MB, instances, volumes — enforced at launch | counted at launch |
+| Gateway auth | API key `stk_<id>_<secret>` (stored as SHA-256 only, shown once) | same key unlocks both Linux and Windows routes |
+
+- Create with a name, description, color, optional CIDR and quotas.
+- **Edit quotas** later (never below current usage).
+- **Rotate API key** — old key is revoked immediately, new key shown once.
+- **Delete** — empty subsystems delete directly; non-empty ones require a confirmed **tear down** that removes everything inside.
+
+### Instances (compute)
+**Linux containers** (real Docker containers on the subsystem network, published on `127.0.0.1:<port>` so Windows can reach them via `localhost`):
+- Templates: Nginx web server, Python HTTP server, Alpine worker, Custom container (any image, optional `sh -c` command).
+- Resource caps via `--cpus` and `--memory`, environment variables, optional volume + mount path.
+- Optional gateway publishing: container port → host port → service route.
+- Start / stop / restart / delete, live-ish log viewer, status reconciliation with Docker.
+
+**Windows processes** (hidden PowerShell processes supervised by Stratos):
+- Templates: **HTTP echo API** (built-in `TcpListener` listener returning JSON with service, host, instance, path and time) or **Custom PowerShell**.
+- Launched detached through WMI and a bootstrap script (no console windows, stdout/stderr redirected to log files, PID tracked in the database).
+- Environment variables, optional listen port (auto-assigned for the echo template), optional service publishing.
+- Start / stop / restart / delete, log viewer; status reconciled with `Get-Process`.
+- No hypervisor needed: this is process-level supervision, not a VM. CPU / memory values count against subsystem quotas but are not enforced by the Windows OS.
+
+Every launch enforces subsystem quotas and duplicates are rejected. Deleting an instance removes its container/process and gateway service, but keeps volumes.
+
+### Services & cross-OS gateway
+- Each published instance becomes a named HTTP service. Routes live at:
+
+  ```
+  http://127.0.0.1:8080/gw/<subsystem-id>/<service-slug>/
+  ```
+
+- **Auth**: either a logged-in browser session or a subsystem API key:
+  ```bash
+  KEY=$(grep '^demo-cloud:' data/demo-api-keys.txt | awk '{print $2}')
+  curl -H "X-API-Key: $KEY" http://127.0.0.1:8080/gw/sub-b54139/web/
+  curl -H "X-API-Key: $KEY" http://127.0.0.1:8080/gw/sub-b54139/win-echo/hello?x=1
+  # or: -H "Authorization: Bearer $KEY"
+  ```
+- The gateway proxies all HTTP methods (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS), forwards bodies, query strings and headers, strips Stratos auth cookies, and returns `502/504/503` JSON errors when upstreams are down.
+- **Reachability probes**: every service is tested from both nodes after registration and on demand:
+  - **From Linux**: Linux targets via `127.0.0.1:<port>`, Windows targets via the Windows host IP (`172.23.96.1:<port>`, the default route of the WSL network).
+  - **From Windows**: via `localhost:<port>` (WSL localhost forwarding works in both directions).
+  - Each chip shows latency/status with the probe target and detail in its tooltip.
+- **Register service** lets you attach a gateway route to any exposed instance that doesn't already have one (for example a Windows echo instance launched with publishing turned off).
+- The dashboard's **Cross-OS links** count shows routes verified from the *other* operating system.
+
+### Storage
+- **Linux volumes** are Docker volumes named `stratos-<subsystem>-<name>` with labels, attachable to containers on the same subsystem.
+- **Windows volumes** are directories under `C:\ProgramData\Stratos\volumes\vol-…`, attachable to supervised Windows processes (the process starts in the folder and gets `STRATOS_VOLUME_PATH`).
+- **Shared drive volumes** map a folder on a mounted Windows drive letter (for example a Tele2Drive/rclone 1 PB drive at `T:`) into both nodes: created at `<drive>:\Stratos\<subsystem>\<name>` on Windows and bind-mounted at `/mnt/<drive>/Stratos/<subsystem>/<name>` in WSL for Linux containers. WSL mounts the drive with `drvfs` on demand and remounts it if stale. Shared-drive volumes are usable by Linux containers and Windows processes; they are not archived by Stratos backups, and deleting the volume only removes the Stratos registration (data stays on the drive).
+- Volumes count against the subsystem's volume quota. Delete an instance first to free an attached volume; volumes have no hard size cap (local driver / host directory).
+
+### Boot recovery & desired state
+- Every instance stores a persisted `desired_state`: launching or starting sets it to `running`; stopping sets it to `stopped`.
+- On Stratos startup, a native recovery controller runs inside the control plane (no external cron needed): it starts desired-running Windows instances first (for example Tele2Drive), waits for Windows drive letters required by shared-drive volumes, mounts them into WSL, restarts drive-backed Linux containers so their bind mounts point at the real drive, and starts other desired-running instances.
+- After boot, reconciliation continues every 30 s: crashed instances are restarted with exponential backoff, and if a required Windows drive disappears and returns, WSL is remounted and the affected containers are rebound automatically.
+- Recovery status and last result are exposed at `GET /api/recovery`; recovery actions appear in Activity as `system.recover`.
+
+### Blueprints & deployments
+- **Built-in catalog**: *Cross-OS Starter* (Nginx + Windows echo API + volume + health checks), *Nginx Site*, *Linux API + Worker*, *Windows Automation Lab* (echo API + PowerShell heartbeat worker).
+- **Deploy stack** creates a fresh subsystem in one action: Docker network, workspace, quotas, volumes, instances, gateway services and health checks. The new subsystem API key is shown once when the deploy finishes.
+- If any step fails, everything created in that attempt is torn down automatically; the failed deployment stays in history with its error.
+- **Deployment history** stores every definition and result. **Config** shows both JSON documents; **Roll back / Redeploy** tears down the subsystem and recreates it from the stored definition (runtime data since the deploy is lost; the API key changes).
+- **Save subsystem as blueprint** captures volumes, instances, images/commands, env vars, gateway publishing and health settings from a live subsystem (secrets are never exported). **Import JSON** lets you define or paste a custom blueprint; it is validated before appearing in the catalog.
+- Built-in blueprints cannot be deleted; custom blueprints can.
+
+### Secrets vault
+- Store tokens, passwords and API keys per subsystem. Values are encrypted with **Fernet (AES-128-CBC + HMAC)** using `data/secrets.key` (`0600`, generated on first use); SQLite only ever holds ciphertext.
+- The API and UI are **write-only**: list responses contain name, description, timestamps, usage count and `••••••••`, never the value.
+- **Attach secrets in Launch instance**: selected secrets are decrypted in memory and injected as environment variables named after the secret (explicit env vars override same-named secrets). Only secret IDs are stored on the instance row; values are baked into the container/process at launch, just like ordinary env vars. Restarting a Linux container keeps its original env; a Windows process restart re-reads its start script.
+- **Rotate** changes the value (and description) for future launches; **Delete** removes it for future launches while running workloads keep their injected copy.
+- Blueprints and subsystem exports never include secrets. Deleting a subsystem deletes its secrets.
+
+### Health checks, self-healing & alerts
+- Every service gets a health check automatically. Probes run from the Linux node every 5–3600 s (default 15 s):
+  - **HTTP** — GET `path`, expected status (`2xx`, `200`, `2xx,3xx`, …), timeout 1–30 s.
+  - **TCP** — connect to the published host/port.
+- Tune interval, timeout, failure threshold (1–20), cooldowns and enable/disable per check. Each check shows last status, code, latency, last detail and consecutive failures; **Run now** probes immediately.
+- **Incident timeline** records `service.down` when failures reach the threshold, `service.recovered` when probes succeed again, and auto-restart attempts (success or failure).
+- **Self-healing**: when enabled, reaching the failure threshold asks Stratos to restart the instance (Docker restart on Linux; supervised start-script relaunch on Windows), bounded by the restart cooldown. Crashed containers/processes (`exited`, `failed`, `missing`) keep being probed so they can be healed; intentionally **stopped** instances are paused automatically and resume when started.
+- **Alert channels**: generic webhook (JSON), Slack incoming webhook, Discord webhook, Telegram bot, ntfy topic. Subscribe to `all` or specific events: service down/recovered, auto-restart, job failed/succeeded, deployment succeeded/failed, rollback, backup restored.
+- Channel credentials are encrypted with the same vault key and shown masked; editing keeps saved URL/token when fields are left blank. **Test** sends a real notification. The **delivery log** records every attempt with HTTP status or error — failed deliveries never disappear silently.
+- Alerts fire automatically from health checks, the scheduler (job failures/successes) and blueprint deploy/rollback flows.
+
+### Scheduler & backups
+- **Cron jobs** (5-field: `minute hour day month weekday`, server local timezone) with presets and next-run preview. The worker fires each job at most once per minute and never overlaps runs of the same job. Every run (manual or scheduled) stores status, duration and output.
+- **Job types**:
+  - *Back up one volume* — Linux Docker volume → `.tar.gz` in `data/backups/`; Windows volume directory → `.zip` in `C:\ProgramData\Stratos\backups`.
+  - *Back up all volumes* — every volume in every subsystem (one summary, errors listed).
+  - *Back up Stratos database* — consistent SQLite backup plus a copy of `secrets.key` (needed to decrypt secrets in that backup).
+  - *Restart an instance* — Linux stop/start or Windows process relaunch.
+  - *Run a command* — bash on Linux (optional root via the privileged helper, optional working directory) or PowerShell on Windows, 120 s timeout.
+  - *Clean up history* — trims audit events, job runs, incidents, alert deliveries and old deployment rows to configurable limits.
+  - *Prune dangling Docker images* — `docker image prune -f`.
+- **Backups list**: download Linux archives, restore (Linux or Windows), or delete. Restoring overwrites the volume's entire contents and is refused while a running instance is attached — stop or delete attached instances first. Every restore writes an audit event, a backup note and an alert (`backup.restore`).
+- **Storage** rows also have a **Back up now** button for instant snapshots outside any schedule.
+- Failed jobs raise `job.failed` alerts and open the run output automatically in the UI.
+
+### Node toolkits (Linux & Windows tabs)
+Every node page now has five tabs — **Overview**, **Services**, **Network & firewall**, **Automation**, **Maintenance** — loaded on demand and cached briefly:
+- **Linux — Network & firewall**: listening TCP sockets with process/PID/exposure (root helper), UFW status/meta/rules (or iptables fallback). Read-only.
+- **Linux — Automation**: systemd timers (next/left/last/passed/activates) and cron entries from `/etc/crontab`, `/etc/cron.d` and `/var/spool/cron/crontabs`.
+- **Linux — Maintenance**: upgradable apt packages with security flags and reboot-required badge, top-level **disk usage analyzer** (`du` via root helper with path input and presets), and users/SSH-key overview (groups, sudo/docker membership, authorized_keys counts).
+- **Windows — Network & firewall**: listening TCP sockets mapped to process names, firewall profiles (Domain/Private/Public with default actions) and inbound rules with search and **Enable/Disable** toggles.
+- **Windows — Automation**: all scheduled tasks with state, search, **Run**, **Enable/Disable** against the real Task Scheduler.
+- **Windows — Maintenance**: **Event Viewer** (System or Application log, errors only or errors + warnings, live re-query), startup programs (`Win32_StartupCommand`), and installed hotfixes (`Get-HotFix`).
+- Mutating toolkit actions (task run/enable/disable, firewall rule enable/disable) are admin-only, confirmed in the UI where disruptive, and written to the audit log.
+
+### Linux node — full access
+- Telemetry, top processes, disks, IPs, Docker version and service status.
+- **Systemd service control** (start / stop / restart) executed as root through the privileged helper.
+- **Kill processes**; protected/kernel processes are guarded, and root-owned processes fall back to the privileged helper.
+- **Terminal**: real PTY bash login shell. Toggle **Root shell** (with explicit confirmation) to get an unrestricted `root@host` shell by entering PID 1's namespaces from a short-lived `alpine:3.20` privileged container. Leaving the Terminal page ends the session and resets root mode.
+- **Files**: browse the whole filesystem; toggle **Root mode** to read/write/delete as uid 0 (e.g. `/etc`, `/root`, other users' homes). System top-level directories and the project folder are protected from one-click deletion.
+- **Toolkit tabs**: Network & firewall (listening ports via root helper, UFW/iptables rules), Automation (systemd timers + cron entries), Maintenance (apt upgrades, disk usage analyzer, users & SSH keys).
+- **Windows-aware**: SSH, cron, Docker, whatever is on the host — you are in a shell with full privileges when root mode is on.
+
+How the root helper works:
+```
+docker run --rm [--privileged --pid=host --net=host] alpine:3.20 \
+  nsenter -t 1 -m -u -i -n -p -- <command>
+```
+The control plane itself runs as unprivileged user `cman`; only explicit root operations use the helper. This works because `cman` is in the `docker` group (which is already root-equivalent on Linux).
+
+### Windows node — administrator control
+- Telemetry via CIM/registry-free PowerShell: CPU, memory, all fixed disks, IPs, service/process counts, uptime.
+- **Windows services** (310 on this host): filter, start, stop, restart with confirmations.
+- **Processes**: top processes by cumulative CPU time, kill non-protected processes.
+- **Terminal**: line-mode PowerShell on the real Windows host (`cd`, `clear`, `exit`, Ctrl+C; output streams back over WebSocket).
+- **Files**: browse/edit/download/upload/delete files across drives (`C:\`, `D:\`, …) with Administrator rights. Delete protection covers drive roots, `C:\Windows`, `C:\Program Files*`, `C:\ProgramData\Stratos`, `C:\Users` and the Administrator profile.
+- **Toolkit tabs**: Network & firewall (listening ports, firewall profiles + inbound rule toggles; searchable), Automation (Scheduled Tasks: run, enable, disable), Maintenance (Event Viewer, startup programs, installed hotfixes).
+
+### Files (both nodes)
+- Path breadcrumbs, new folder, multi-file upload (5 MB per file), download (6 MB cap), inline editor for text files (Ctrl/⌘+S to save), recursive delete with confirmation.
+- Root mode on Linux; Administrator on Windows.
+- Binary files are detected and offered as downloads instead of failing in the editor.
+
+### Activity
+Full audit trail with search and All / Success / Failed filters: sign-ins, subsystem and volume lifecycle, instance launches/actions, service registration and probes, systemd and Windows service actions, process kills and file writes/deletes.
+
+### Command bar
+`⌘K` / `Ctrl+K` — jump to any page, open a root shell, launch an instance, create a subsystem, register a service, change password, or sign out. Keyboard navigation with ↑/↓/Enter.
+
+---
 
 ## Architecture
 
 ```
- Browser
-    │ HTTP + WebSocket (cookie session)
-    ▼
- Stratos control plane (FastAPI + SQLite)
-    ├── Docker CLI / psutil ──► Linux host
-    │                            containers, networks, volumes, systemd, files,
-    │                            bash PTY, privileged root helper (Docker + nsenter),
-    │                            git + docker build, restic/rclone, tailscale/caddy CLI
-    └── powershell.exe (WSL interop) ──► Windows host
-                                 supervised PowerShell processes, services, tasks,
-                                 firewall, event log, files, processes
+                         ┌──────────────────────────────────────────────┐
+  Browser (Linux/Windows)│  Stratos web UI (vanilla JS + xterm.js)       │
+   http://…:8080         │  Login · Overview · Subsystems · Instances …  │
+                         └───────────────────────┬──────────────────────┘
+                                                 │ HTTP / WebSocket (cookie session)
+                         ┌───────────────────────▼──────────────────────┐
+                         │  FastAPI control plane (Python 3.12)         │
+                         │  auth · SQLite (WAL) · audit · metrics hub   │
+                         │  gateway (/gw/…) · terminal · files API      │
+                         └───────┬───────────────────────────────┬──────┘
+                                 │                               │
+              docker CLI / psutil│                               │ powershell.exe (WSL interop)
+                                 ▼                               ▼
+                 ┌─────────────────────────────┐   ┌────────────────────────────────┐
+                 │  Linux node (WSL2 Ubuntu)   │   │  Windows host (Administrator)  │
+                 │  Docker containers          │   │  Supervised PowerShell procs   │
+                 │  Docker networks & volumes  │   │  Windows services & processes  │
+                 │  systemd, files, bash PTY   │   │  Filesystem (C:, D:)           │
+                 │  Root helper (Docker+nsenter)│  │  C:\ProgramData\Stratos\…      │
+                 └─────────────────────────────┘   └────────────────────────────────┘
 ```
 
-- **Backend**: Python 3.10+, FastAPI, uvicorn, SQLite (stdlib), httpx, psutil, cryptography. Prometheus exposition and the CLI/MCP client are stdlib-only.
-- **Frontend**: vanilla JS SPA with bundled xterm.js, Inter and JetBrains Mono; no Node build step.
-- **Grouping model**: a subsystem maps to a Docker network on Linux and a workspace folder on Windows; instances, volumes, services, secrets, health checks, builds and deployments reference it.
+- **Backend**: Python, FastAPI, uvicorn, SQLite (stdlib), httpx, psutil. No ORM, no Node build step for the UI.
+- **Frontend**: hand-crafted SPA (`web/assets/core.js`, `web/assets/views.js`, `app.css`) with bundled fonts (Inter, JetBrains Mono), xterm.js 5.5 + fit addon, and a local SVG icon sprite generated from Lucide.
+- **State**: `data/stratos.db` (users, sessions, subsystems, instances, volumes, services, events). API keys and passwords are stored hashed (SHA-256 for API keys, PBKDF2-SHA256 for the admin password). Sessions are random 256-bit tokens, stored hashed, delivered as an HttpOnly `SameSite=Lax` cookie.
+- **Docker labeling**: every resource carries `stratos.managed=true` plus subsystem/instance/volume labels so `docker ps --filter label=stratos.managed=true` finds all Stratos resources.
 
-## Requirements
+### Project layout
 
-- Linux host with **Docker** reachable by the user running Stratos (member of the `docker` group) — required for subsystems, containers, volumes, backups, builds and the privileged root helper.
-- Python 3.10+ and `pip`.
-- **For the Windows node**: WSL2 with Windows interoperability enabled and a Windows account with Administrator rights. Without it the Windows node shows offline and Windows actions fail cleanly.
-- `curl` on Linux for fast probes and health checks; PowerShell 5.1+ on Windows.
-- Optional: `git` (for Git builds — `docker build` is already provided by Docker), `restic` and/or `rclone` (for offsite backups), `caddy` (Caddyfile validation), `tailscale` (Tailscale Serve).
+```
+stratos/
+├── app/
+│   ├── main.py            FastAPI app, routes, exception handlers
+│   ├── core logic:
+│   │   ├── cloud.py       subsystems, volumes, instances, services, probes, secret injection
+│   │   ├── blueprints.py  built-in/custom blueprints, deploy, rollback
+│   │   ├── crypto.py      Fernet vault key + encrypt/decrypt helpers
+│   │   ├── secrets_store.py encrypted write-only secrets
+│   │   ├── health.py      health checks, incident timeline, self-healing worker
+│   │   ├── alerts.py      alert channels, dispatch, delivery log
+│   │   ├── scheduler.py   cron parser/worker, jobs, backups, restore
+│   │   ├── node_extras.py ports, firewall, timers/cron, tasks, events, updates, users, disk
+│   │   ├── gateway.py     /gw reverse proxy
+│   │   ├── terminal.py    Linux PTY + Windows line-mode WebSocket sessions
+│   │   ├── files_api.py   Linux/Windows/root file operations
+│   │   ├── linux_node.py  telemetry, processes, systemd
+│   │   ├── windows_node.py PowerShell adapter, services, supervised processes
+│   │   ├── root_helper.py privileged Docker + nsenter helper
+│   │   ├── metrics_hub.py background telemetry sampler + history
+│   │   ├── auth.py, db.py, audit.py, config.py
+├── web/
+│   ├── index.html
+│   └── assets/            core.js, views.js, app.css, icons.svg, fonts/, vendor/
+├── data/                  runtime: SQLite DB, admin password, demo keys, logs, pid,
+│                          secrets.key (vault key), backups/ (Linux archives + DB backups)
+├── docs/screenshots/      UI captures
+├── scripts/               stratos.service (systemd), reset_password.py (lockout recovery)
+├── requirements.txt
+├── run.sh
+└── README.md
+```
 
-## Quick start
+---
 
+## Running it
+
+### Quick start
 ```bash
-git clone https://github.com/cwman402/stratos-control-plane.git
-cd stratos-control-plane
-
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
-
-./run.sh
+cd /home/cman/stratos
+./run.sh                      # http://127.0.0.1:8080
+# or in the background:
+nohup ./run.sh > data/server.log 2>&1 & echo $! > data/server.pid
 ```
 
-Open **http://127.0.0.1:8080** (from Windows, `http://localhost:8080` normally works through WSL localhost forwarding).
-
-- Username: `admin`
-- Password: generated on first start and stored in `data/admin-password.txt` (mode `0600`). Change it from the avatar menu; the file is updated so you can always find the current password.
-- Locked out? Reset from the shell without restarting:
+- `run.sh` uses `/home/cman/venv/bin/python` if present, otherwise `python3`.
+- Password: `data/admin-password.txt` (mode `0600`). You can change it from the avatar menu → **Change password** (revokes other sessions and updates the password file). If the database hash and that file ever get out of sync or you are locked out, reset it from the shell:
   ```bash
-  .venv/bin/python scripts/reset_password.py            # re-apply the password in data/admin-password.txt
-  .venv/bin/python scripts/reset_password.py 'new-pass' # set a specific password (8+ characters recommended)
+  /home/cman/venv/bin/python scripts/reset_password.py            # re-apply the password in data/admin-password.txt
+  /home/cman/venv/bin/python scripts/reset_password.py 'new-pass' # set a specific password
   ```
+  Reset revokes all sessions and needs no restart.
+- To expose Stratos on your LAN or Tailscale, set `STRATOS_HOST=0.0.0.0` — **only do this behind TLS / a trusted network**. The default `127.0.0.1` plus WSL localhost forwarding already lets your Windows browser use `http://localhost:8080`.
 
-### Run in the background
-
+### Optional always-on service
+A ready unit is in `scripts/stratos.service`:
 ```bash
-nohup ./run.sh > data/server.log 2>&1 &
-# run.sh writes its PID to data/server.pid and refuses to start a duplicate on the same port
-kill "$(cat data/server.pid)"
+sudo cp scripts/stratos.service /etc/systemd/system/stratos.service
+sudo systemctl daemon-reload && sudo systemctl enable --now stratos
 ```
-
-An example systemd unit is in `scripts/stratos.service` (edit the user, path and Python path placeholders first).
 
 ### Configuration
-
 | Variable | Default | Purpose |
 |---|---|---|
-| `STRATOS_HOST` | `127.0.0.1` | Bind address. Keep localhost unless you put Stratos behind TLS / a trusted network. |
-| `STRATOS_PORT` | `8080` | Listen port |
+| `STRATOS_HOST` | `127.0.0.1` | Bind address |
+| `STRATOS_PORT` | `8080` | Port |
 | `STRATOS_ADMIN_USERNAME` | `admin` | Initial admin username |
-| `STRATOS_ADMIN_PASSWORD` | generated | Initial password override (does not overwrite an existing user) |
-| `STRATOS_DATA_DIR` | `./data` | SQLite DB, password file, vault key, logs, PID, backups, builds, Caddyfile |
-| `STRATOS_PUBLIC_URL` | unset | External base URL of Stratos (for example `https://stratos.example.com`), used to build the GitHub OAuth callback URL behind a reverse proxy |
-| `STRATOS_METRICS_TOKEN` | unset | When set, `/metrics` requires `Authorization: Bearer <token>` (or `?token=<token>`) |
-| `STRATOS_LOKI_URL` | unset | When set (for example `http://127.0.0.1:3100`), new indexed log lines are also pushed to Loki's `/loki/api/v1/push` |
-| `STRATOS_GITHUB_OAUTH_BASE` | `https://github.com` | Override GitHub OAuth web base (testing/mock or GitHub Enterprise) |
-| `STRATOS_GITHUB_API_BASE` | `https://api.github.com` | Override GitHub API base used to read the signed-in username |
+| `STRATOS_ADMIN_PASSWORD` | generated | Initial password (overrides file; existing users are not overwritten) |
+| `STRATOS_DATA_DIR` | `./data` | SQLite DB, password file, state |
 
-## Feature guide
+### Requirements
+- Linux with Docker daemon reachable by the running user (member of `docker` group) — required for subsystems, containers, volumes and the root helper.
+- WSL2 with Windows interoperability and an **Administrator** Windows account for full Windows control (services, files, supervised processes). Without it the Windows node shows offline and Windows actions fail cleanly.
+- `curl` on Linux for fast probes (falls back to urllib if absent), PowerShell 5.1+ on Windows.
 
-### Subsystems
+### API quick reference
+All `/api/*` routes except `/api/health` and `/api/auth/login` require the session cookie. Request bodies are JSON; errors return `{"detail": "..."}`.
 
-Create as many isolated environments as you like from **Subsystems**. Each subsystem gets:
-
-| Resource | Linux side | Windows side |
+| Method | Path | Purpose |
 |---|---|---|
-| Network / namespace | Docker bridge network `stratos-<id>` with its own CIDR (auto-picked or /16–/28) | workspace `C:\ProgramData\Stratos\subsystems\<id>` |
-| Quotas | vCPU, memory, instances, volumes — enforced at launch | counted at launch |
-| Identity | subsystem id + API key (`stk_…`, stored as SHA-256, shown once) | same key covers Windows routes |
-
-Edit quotas (never below current usage), rotate API keys, or delete/force-teardown a subsystem and everything inside it.
-
-### Blueprints & deployments
-
-Built-in blueprints:
-
-| Blueprint | What it creates |
-|---|---|
-| Cross-OS Starter | Nginx on Linux + HTTP echo API on Windows, shared volume, gateway routes, health checks |
-| Nginx Site | Single health-monitored Nginx container with persistent web root |
-| Linux API + Worker | Python HTTP API container + Alpine background worker + shared volume |
-| Windows Automation Lab | Windows HTTP echo API + supervised PowerShell heartbeat worker |
-
-- **Deploy stack** creates a new subsystem and applies the definition; the new subsystem API key is shown once when it completes.
-- Failures roll back anything created during the attempt; failed deployments stay in history with the error.
-- **Save subsystem as blueprint** exports volumes, instances, images/commands, env vars, gateway publishing and health settings (never secrets).
-- **Import JSON** accepts a custom definition; it is validated before it enters the catalog.
-- A Linux instance image may be the placeholder `{{build:<name>}}`. On deploy, Stratos replaces it with the latest successful image tag of the build named `<name>`; if that build has never succeeded, deploy is refused with a clear error.
-- **Roll back / Redeploy** tears down the deployment's subsystem and recreates it from the stored definition. This is destructive: runtime data written since the deploy is lost and the gateway API key changes.
-
-### Git builds & pipelines
-
-The **Builds** page turns a Git repository plus Dockerfile into versioned images and, optionally, versioned deployments.
-
-- **Create a build**: name (lowercase letters, numbers, hyphens), repository URL (`https://`, `http://`, `ssh://`, `git@host:owner/repo` or `file://`), branch/ref, Dockerfile path and build context (both relative to the repository and unable to escape it), plus an optional blueprint and subsystem prefix for automatic deployment.
-- **Build now**: Stratos clones the repository (`git clone --depth 1 --branch <ref>`), records the commit SHA, then runs:
-  `docker build -t stratos/<name>:vN -f <dockerfile> <context>` and retags it as `stratos/<name>:latest`.
-  Clone timeout is 240 s and `docker build` timeout is 900 s. Build logs (tail ~9 KB) are kept with the build and also indexed for log search under `build:<name>`.
-- **Webhooks**: every build has a webhook URL `https://<stratos>/api/hooks/github/<build-id>` and a webhook secret shown once at creation (and again after rotation).
-  - **GitHub repository webhook**: Settings → Webhooks → Add webhook. Payload URL = the webhook URL, Content type = `application/json`, Secret = the build secret, event = push. Stratos verifies `X-Hub-Signature-256` (HMAC-SHA256) and ignores pushes to other branches; GitHub `ping` events are answered.
-  - **GitHub Actions or any CI**: send `X-Stratos-Token: <build secret>` with `Content-Type: application/json` and a body such as `{"ref":"refs/heads/main"}`. See `examples/github-actions/stratos-deploy.yml`.
-  - **Rotate webhook secret** invalidates the old secret immediately.
-- **Automatic deployment**: link a blueprint to the build. After each successful build, Stratos deploys a brand-new subsystem named `<prefix>-vN` (prefix defaults to the blueprint name; N is derived from the blueprint's deployment count and skips existing names) with the new image tag — existing subsystems keep running. Only one deployment is in flight per build; a failed deploy is recorded on the build without losing the built image.
-- **Private repositories** use the Linux host's git credentials/SSH agent; Stratos does not store Git credentials.
-- Build events (`build.succeeded`, `build.failed`) can be subscribed to in **Alerts**; build creation, edits, rotations and deployments appear in **Activity**.
-
-> Build pipelines execute `docker build` with the Docker daemon's privileges, and Dockerfiles can run arbitrary build steps with network access. Treat build configuration and webhook secrets as trusted-operator capabilities.
-
-### Instances
-
-**Linux containers** (Docker on the subsystem network, published ports bound to `127.0.0.1` on the Linux host):
-- Templates: Nginx, Python HTTP server, Alpine worker, custom image + optional `sh -c` command.
-- CPU/memory limits, environment variables, optional volume mount, optional gateway publishing.
-- Start / stop / restart / delete and log viewer.
-
-**Windows processes** (hidden PowerShell processes supervised by Stratos):
-- Templates: HTTP echo API (built-in TCP listener returning JSON with host, instance, path and time) or custom PowerShell command.
-- Launched detached via WMI by a bootstrap script; stdout/stderr redirected to log files; PID tracked in SQLite.
-- Start / stop / restart / delete and log viewer. Windows processes are supervised processes, not VMs; CPU/memory count against quotas but are not OS-enforced limits.
-
-### Services & cross-OS gateway
-
-Routes live at:
-
-```
-http://127.0.0.1:8080/gw/<subsystem-id>/<service-slug>/
-```
-
-Authentication: a logged-in session or the subsystem API key.
-
-```bash
-curl -H "X-API-Key: $STRATOS_API_KEY" http://127.0.0.1:8080/gw/<subsystem-id>/<service>/
-# or
-curl -H "Authorization: Bearer $STRATOS_API_KEY" http://127.0.0.1:8080/gw/<subsystem-id>/<service>/
-```
-
-- All common HTTP methods are proxied; query strings and headers are forwarded; Stratos auth headers/cookies are stripped before reaching upstreams.
-- **Reachability probes** test every service from both nodes: Linux targets via `127.0.0.1`, Windows targets via the WSL host address; Windows probes use `localhost`.
-- **Register service** attaches a route to an exposed instance that does not yet have one.
-- The gateway buffers responses (no streaming/WebSocket upgrade) and expects HTTP upstreams.
-
-### Secrets
-
-- Values are encrypted at rest with **Fernet (AES-128-CBC + HMAC)** using `data/secrets.key` (generated on first use, mode `0600`).
-- The API and UI are write-only: plaintext values are never returned after saving.
-- Select secrets in **Launch instance** to inject them as environment variables named after the secret. Explicit env vars with the same name override the secret.
-- Select secrets in **offsite backup jobs** for `RESTIC_PASSWORD` or provider credentials (see below).
-- Rotating changes the value for future launches; running workloads keep the value they started with.
-- Blueprints and exports never include secrets. Deleting a subsystem deletes its secrets.
-
-> **Back up `data/secrets.key` with your database.** Without that key, stored secrets, alert-channel credentials, OAuth settings and build webhook secrets cannot be decrypted.
-
-### Health checks, self-healing & alerts
-
-- Every service gets a health check automatically. Probes run from the Linux node on each check's interval (5–3600 s):
-  - **HTTP**: GET path, expected status such as `2xx`, `200` or `2xx,3xx`.
-  - **TCP**: attempt a connection to the published port.
-- Configure timeout, failure threshold, restart cooldown and enabled state per check; **Run now** probes immediately.
-- After the failure threshold, Stratos records a `service.down` incident, sends alerts and (if enabled) restarts the instance, bounded by the cooldown. Recovery records `service.recovered`.
-- Crashed instances (`exited`, `failed`, `missing`) keep being probed so they can be healed. Intentionally stopped instances pause monitoring and reset when started.
-- **Alert channels**: generic webhook (JSON), Slack incoming webhook, Discord webhook, Telegram bot, ntfy topic. Subscribe to all events or specific ones: service down/recovered, auto-restart, job failed/succeeded, deployment succeeded/failed/rollback, backup restored, build succeeded/failed.
-- Credentials are encrypted with the vault key and shown masked; the delivery log records every attempt and failure.
-
-### Scheduler & backups
-
-- 5-field cron expressions (`minute hour day month weekday`) in the server's local timezone, with presets and next-run preview. Runs at most once per minute; the same job never overlaps itself.
-- Job types:
-  - Back up one volume (Linux `.tar.gz` under `data/backups/`; Windows `.zip` under `C:\ProgramData\Stratos\backups`).
-  - Back up all volumes.
-  - Back up the SQLite database plus a copy of `secrets.key`.
-  - Restart an instance.
-  - Run a command: bash on Linux (optionally as root via the privileged helper) or PowerShell on Windows; 120 s timeout.
-  - Offsite backup with `restic` or `rclone` (see [Offsite backups](#offsite-backups-restic--rclone)).
-  - Clean up old events, job runs, incidents, alert deliveries and deployment rows.
-  - Prune dangling Docker images.
-- Manual **Run now**, per-run output viewer, enable/disable, and a backups list with download (Linux), restore (Linux and Windows) and delete.
-- Restores overwrite the entire volume and are refused while a running instance is attached. Every restore records a backup note and raises an alert.
-- Storage rows also offer **Back up now** for immediate snapshots.
-
-### Offsite backups (restic / rclone)
-
-Add an **Offsite backup** job in **Scheduler** to copy local backups or any chosen paths off the machine.
-
-1. Under **Secrets**, create the values the tool needs. Secret names become environment variables:
-   - For `restic`: a password secret (any valid env name, for example `RESTIC_PASSWORD`) selected as the job's **restic password secret**.
-   - For S3/B2/R2/SFTP/WebDAV and friends: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `RESTIC_REPOSITORY`-style target in the job field, or rclone's `RCLONE_CONFIG_<REMOTE>_*` variables (for example `RCLONE_CONFIG_S3_TYPE=s3`, `RCLONE_CONFIG_S3_PROVIDER=AWS`, `RCLONE_CONFIG_S3_ACCESS_KEY_ID=…`, `RCLONE_CONFIG_S3_SECRET_ACCESS_KEY=…`, `RCLONE_CONFIG_S3_ENDPOINT=…`). Select them under **Extra environment secrets**.
-2. Configure the job:
-   - **Tool**: `restic` or `rclone`.
-   - **Target**: a restic repository (for example `s3:https://s3.us-east-1.amazonaws.com/<bucket>/stratos` or `/mnt/backup/restic`) or an rclone destination (for example `s3:<bucket>/stratos-backups` or `/mnt/backup/rclone`).
-   - **restic password secret** (restic only): passed as `RESTIC_PASSWORD`.
-   - **Extra environment secrets**: injected into the tool's environment for that run.
-   - **Paths to back up**: one absolute path per line, up to 20, no `..`. Default: `data/backups`.
-   - **restic keep_last**: `0` disables forgetting; otherwise run `forget --keep-last N --prune` (0–365, default 14).
-3. The job runs on the Linux host on schedule or via **Run now**. Failure aborts the job run with the tool's stderr in the run output.
-
-Behaviour details:
-
-- **restic**: probes the repository first (`restic cat config`) and runs `restic init` automatically if it is not initialized, then `backup <paths> --tag stratos` and optionally `forget --keep-last N --prune`. Timeout 600 s per command (init 180 s).
-- **rclone**: copies each configured path to `<target>/<basename>` with `rclone copy` (non-destructive; existing files at the destination are updated, unrelated files are left alone). Timeout 600 s per path.
-- `restic` and `rclone` must be installed on the Linux host on `PATH`, in `~/.local/bin`, `~/bin`, `<project>/bin` or `/usr/local/bin`.
-- The default source is `data/backups` (Linux volume/database backup archives). Windows volume zips stay on the Windows host under `C:\ProgramData\Stratos\backups` and are not included unless you configure an accessible path.
-
-### Logs & log search
-
-Stratos ships a lightweight background log indexer:
-
-- Every ~8 seconds it reads the last 300 lines of each managed Linux container (`docker logs --tail 300 --timestamps`) and indexes new lines; every ~20 seconds it polls managed Windows processes. Build logs are indexed when a build finishes.
-- Lines are deduplicated by fingerprint, kept for **7 days** (pruned every 30 minutes) and searchable under **Logs** by substring, node, source, time window (15 min – 7 days) and optional 5-second auto-refresh. Matching text is highlighted.
-- API: `GET /api/logs/search?q=&node=&source=&instance_id=&subsystem_id=&limit=&minutes=` (limit 1–300, minutes 1–10080) and `GET /api/logs/sources`. Sources include `instance:<id>`, `build:<name>` and Windows process logs.
-- **Loki forwarding**: set `STRATOS_LOKI_URL` (for example `http://127.0.0.1:3100`). New indexed lines are pushed to `<STRATOS_LOKI_URL>/loki/api/v1/push` with labels `job="stratos"`, `node`, `source`, `stream`, plus `instance` (instance name) and `subsystem` (subsystem id) for workloads. Local indexing and search are unaffected if Loki is down.
-- See `examples/monitoring/` for a ready Prometheus + Loki + Grafana stack.
-
-### Metrics & observability
-
-- `GET /metrics` returns Prometheus text exposition (no third-party client required) with about 40 metric families covering:
-  - process (`stratos_info`, `stratos_up`, `stratos_uptime_seconds`), node CPU/memory/disk/uptime/processes and Windows running services;
-  - subsystems, quota usage and per-subsystem instance/vCPU/memory/volume/service counts;
-  - instances by node/status, services registered and reachable by target node;
-  - health check state, failures, latency, auto-restart count, incidents;
-  - jobs, job runs, backups, builds (`stratos_build_success`, `stratos_build_info`, last build time), deployments, alerts and indexed log counts.
-- If `STRATOS_METRICS_TOKEN` is set, `/metrics` requires `Authorization: Bearer <token>` (or `?token=<token>`) and returns `401` otherwise.
-- **Persisted history**: node telemetry is sampled every 6 s in memory and persisted to SQLite every 30 s (`metric_samples`), retained for 7 days. Node pages can switch **Telemetry** between **Live**, **1h**, **6h** and **24h**; history comes from `GET /api/metrics/history?node=linux|windows&minutes=5..10080` (downsampled to about 400 points).
-- **Grafana**: point Prometheus at `http://127.0.0.1:8080/metrics`, or run the example stack in `examples/monitoring/` (Prometheus, Loki, Grafana with provisioned datasources).
-- Example PromQL: `stratos_node_cpu_percent`, `stratos_health_check_healthy == 0`, `stratos_build_success == 0`, `stratos_services_reachable / stratos_services_total`.
-
-### Remote access & SSO
-
-The **Access & SSO** page shows the bind address and configures three independent layers. Stratos binds to `127.0.0.1:8080` by default.
-
-**GitHub OAuth login**
-
-1. Create a GitHub **Settings → Developer settings → OAuth Apps** application.
-2. Homepage URL: your Stratos URL. Authorization callback URL: `https://<your-domain>/api/auth/oauth/github/callback` (or `http://127.0.0.1:8080/api/auth/oauth/github/callback` for local use; set `STRATOS_PUBLIC_URL` when Stratos runs behind a reverse proxy so the callback matches).
-3. On **Access & SSO**, enter the client ID, client secret, comma-separated allowed GitHub usernames and enable **Sign in with GitHub**.
-4. A **Continue with GitHub** button appears on the login page when OAuth is enabled (`GET /api/auth/providers` reports `{"github_oauth": true}`). The flow requests only `read:user`, uses a short-lived HttpOnly state cookie, reads the GitHub login and — if it is on the allowlist — creates an admin session. Failures redirect back to `/?oauth_error=invalid_state|not_allowed|exchange_failed|oauth_denied|disabled|missing_code` and are audited.
-5. Every allowlisted GitHub account receives the single admin session; the allowlist is an authentication gate, not multi-user RBAC. Password login for `admin` remains available as a fallback.
-
-**Tailscale Serve**
-
-- With the Tailscale CLI installed and connected, **Enable Tailscale Serve** adds `https://<this-host>.<tailnet>.ts.net:8443` → `http://127.0.0.1:8080` using `tailscale serve --bg --yes --https=8443 …`. It does not enable Funnel and does not modify existing Serve/Funnel mappings (for example another app on 443). If port 8443/path `/` is already mapped to something else, it refuses instead of overwriting.
-- **Disable** removes only that 8443 mapping (`tailscale serve --https=8443 off`); other mappings stay untouched.
-- The page lists the current Tailscale Serve mappings and marks Funnel mappings as public to the internet.
-
-**Caddy reverse proxy**
-
-- Enter a public domain (for example `stratos.example.com`); Stratos writes `data/Caddyfile` with a reverse proxy to `127.0.0.1:8080`, forwarded proto/host headers and security headers, and — if `caddy` is installed — validates it with `caddy validate`. Stratos does not start or reload Caddy.
-- Run it yourself: `caddy run --config data/Caddyfile`. Use `STRATOS_PUBLIC_URL=https://stratos.example.com` so the OAuth callback URL uses the public domain.
-
-### Linux node
-
-Tabs: **Overview**, **Services**, **Network & firewall**, **Automation**, **Maintenance**.
-
-- Telemetry with **Live / 1h / 6h / 24h** charts, disks, IPs, top processes, kill process (root fallback via helper).
-- Systemd unit control (start / stop / restart) as root through the helper.
-- Listening TCP sockets with process/PID/exposure; UFW status/meta/rules (iptables fallback).
-- Systemd timers and cron entries (`/etc/crontab`, `/etc/cron.d`, user crontabs).
-- Upgradable apt packages (security flags, reboot-required badge), top-level disk usage analyzer, users/groups/SSH-key overview.
-- **Terminal**: real PTY bash. Toggle **Root shell** (with confirmation) to run an unrestricted root bash on the host by entering PID 1's namespaces from a short-lived privileged Alpine container. Root mode resets when leaving the page.
-- **Files**: browse/edit/upload/download/delete with optional root mode. Top-level system directories, the service user's home directory and the project folder are protected from one-click deletion.
-
-### Windows node
-
-Tabs: **Overview**, **Services**, **Network & firewall**, **Automation**, **Maintenance**.
-
-- Telemetry with persisted history ranges via CIM/PowerShell, top processes, kill process (system-critical processes protected).
-- Windows services: filter, start, stop, restart with confirmations.
-- Listening TCP sockets with process names; firewall profiles and inbound rule search with enable/disable toggles.
-- Scheduled Tasks: search, Run, Enable/Disable.
-- Event Viewer: System or Application log, errors only or errors + warnings.
-- Startup programs (`Win32_StartupCommand`) and installed hotfixes (`Get-HotFix`).
-- **Terminal**: line-mode PowerShell executed on the Windows host (`cd`, `clear`, `exit`, Ctrl+C).
-- **Files**: browse/edit/upload/download/delete across drives with Administrator rights. Drive roots, `C:\Windows`, `C:\Program Files*`, `C:\ProgramData\Stratos`, `C:\Users` and the current user's profile are protected from one-click deletion.
-
-### Files & command bar
-
-- Shared file UI with breadcrumbs, folder creation, multi-file upload (5 MB per file), download (6 MB cap), inline text editor (Ctrl/⌘+S to save) and recursive delete confirmation.
-- `Ctrl+K` / `⌘K` opens the command bar: jump to any page (including Builds, Logs and Access & SSO), open a terminal/root shell, launch an instance, create a subsystem, register a service, change password or sign out.
-
-### CLI & MCP server
-
-The `cli/` folder contains a zero-dependency Python client, a terminal CLI and a stdio MCP server. All three use the same session login:
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `STRATOS_URL` | `http://127.0.0.1:8080` | Stratos base URL |
-| `STRATOS_USERNAME` | `admin` | Admin username |
-| `STRATOS_PASSWORD` | unset | Admin password |
-| `STRATOS_PASSWORD_FILE` | `data/admin-password.txt` next to the CLI | File containing the password when `STRATOS_PASSWORD` is unset |
-
-**CLI** (`cli/stratos`, or `python3 cli/stratos_cli.py`):
-
-```bash
-cli/stratos status                              # nodes, counts and node metrics
-cli/stratos instances [--subsystem NAME]        # list instances
-cli/stratos services                            # gateway services and reachability
-cli/stratos launch sandbox web --template nginx --publish
-cli/stratos logs web                            # live logs for an instance
-cli/stratos logs --search error --node linux --minutes 120
-cli/stratos blueprints
-cli/stratos deploy cross-os-starter --name my-stack
-cli/stratos builds
-cli/stratos build my-api --watch --logs         # trigger + wait + print logs
-cli/stratos jobs
-cli/stratos run-job nightly-backup
-cli/stratos metrics | head
-cli/stratos access                              # OAuth / Tailscale / Caddy / metrics status
-cli/stratos get /overview                       # raw API: get|post|patch|delete PATH [JSON]
-```
-
-`--json` is supported on the main listing commands for scripting.
-
-**MCP server** (`cli/mcp_server.py`, stdio JSON-RPC — stdout is reserved for protocol messages):
-
-```json
-{
-  "mcpServers": {
-    "stratos": {
-      "command": "python3",
-      "args": ["/path/to/stratos-control-plane/cli/mcp_server.py"],
-      "env": {
-        "STRATOS_URL": "http://127.0.0.1:8080",
-        "STRATOS_USERNAME": "admin",
-        "STRATOS_PASSWORD_FILE": "/path/to/stratos-control-plane/data/admin-password.txt"
-      }
-    }
-  }
-}
-```
-
-- Protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05` are accepted (falls back to `2024-11-05`).
-- **24 tools**: `stratos_overview`, `list_subsystems`, `list_instances`, `list_services`, `test_service`, `get_instance_logs`, `search_logs`, `launch_instance`, `list_blueprints`, `deploy_blueprint`, `list_deployments`, `rollback_deployment`, `health_summary`, `run_health_check`, `list_jobs`, `run_job`, `list_backups`, `backup_volume`, `list_builds`, `start_build`, `get_metrics`, `access_status`, `list_volumes`, `auth_providers`.
-- Mutating tools run with the same admin privileges as the UI; `rollback_deployment` is destructive (tears down and recreates the subsystem). `start_build` accepts `wait: true` (up to 600 s) to block until the build finishes.
-- The CLI and MCP server use the admin password just like the UI; protect `data/admin-password.txt` and pass credentials through the MCP client's environment.
-
-## API overview
-
-All `/api/*` routes except `/api/health`, `/api/auth/providers`, `/api/auth/login`, `/api/auth/oauth/github/*` and `/api/hooks/github/{build_id}` require the session cookie. `/gw/*` and the terminal WebSocket accept session auth; the gateway also accepts `X-API-Key` / Bearer subsystem keys. `/metrics` is unauthenticated unless `STRATOS_METRICS_TOKEN` is set. Errors return `{"detail": "..."}`.
-
-| Area | Endpoints |
-|---|---|
-| Auth | `POST /api/auth/login`, `/logout`, `/change-password`; `GET /api/auth/me`, `/api/auth/providers`; `GET /api/auth/oauth/github/start`, `/callback` |
-| Access | `GET /api/access/status`, `/api/access/caddyfile`; `GET/PATCH /api/access/settings`; `POST/DELETE /api/access/tailscale/serve` |
-| Overview | `GET /api/health`, `/api/overview`, `/api/topology` |
-| Nodes | `GET /api/nodes`, `/api/nodes/{linux\|windows}`, `.../processes`, `POST .../processes/{pid}/kill` |
-| Linux toolkit | `GET/POST /api/nodes/linux/systemd`, `.../systemd/action`, `/ports`, `/firewall`, `/automation`, `/updates`, `/users`, `/disk?path=` |
-| Windows toolkit | `GET/POST /api/nodes/windows/services`, `.../services/action`, `/ports`, `/tasks`, `/tasks/action`, `/events`, `/firewall`, `/firewall/action`, `/startup`, `/updates` |
-| Subsystems | `GET/POST /api/subsystems`; `GET/PATCH/DELETE /api/subsystems/{id}`; `POST .../rotate-key` |
-| Blueprints | `GET/POST /api/blueprints`; `GET/DELETE /api/blueprints/{id}`; `POST .../deploy`; `POST /api/blueprints/from-subsystem/{sid}` |
-| Deployments | `GET /api/deployments`; `GET /api/deployments/{id}`; `POST /api/deployments/{id}/rollback` |
-| Builds | `GET/POST /api/builds`; `GET/PATCH/DELETE /api/builds/{id}`; `POST /api/builds/{id}/build`, `/rotate-webhook`; `POST /api/hooks/github/{build_id}` (HMAC or token) |
-| Logs | `GET /api/logs/search?q=&node=&source=&minutes=&limit=`; `GET /api/logs/sources` |
-| Metrics | `GET /metrics` (Prometheus text; optional bearer token); `GET /api/metrics/history?node=&minutes=` |
-| Secrets | `GET/POST /api/secrets`; `PATCH/DELETE /api/secrets/{id}` |
-| Volumes | `GET/POST /api/volumes`; `DELETE /api/volumes/{id}`; `POST /api/volumes/{id}/backup` |
-| Instances | `GET/POST /api/instances`; `GET/DELETE /api/instances/{id}`; `POST .../action`; `GET .../logs` |
-| Services | `GET/POST /api/services`; `DELETE /api/services/{id}`; `POST .../test` |
-| Health | `GET /api/health/checks`, `/api/health/incidents`; `PATCH /api/health/checks/{id}`; `POST .../run` |
-| Alerts | `GET/POST /api/alerts/channels`; `PATCH/DELETE /api/alerts/channels/{id}`; `POST .../test`; `GET /api/alerts/deliveries` |
-| Jobs & backups | `GET/POST /api/jobs`; `PATCH/DELETE /api/jobs/{id}`; `POST .../run`; `GET /api/job-runs`; `GET /api/backups`; `POST /api/backups/{id}/restore`; `DELETE /api/backups/{id}`; `GET /api/backups/{id}/download` |
-| Files | `GET /api/files/defaults`, `/list`, `/read`, `/download`; `POST /api/files/write`, `/mkdir`, `/delete` |
-| Events | `GET /api/events?limit=300` |
-| Gateway | any method `/gw/{subsystem}/{service}/{path}` |
-| Terminal | WebSocket `/ws/terminal?node=linux\|windows&root=0\|1&cols=&rows=` |
-
-Launch with a secret injected as an environment variable:
-
+| POST | `/api/auth/login`, `/api/auth/logout`, `/api/auth/change-password` | Session lifecycle |
+| GET | `/api/auth/me`, `/api/health`, `/api/overview`, `/api/topology` | Identity, health, dashboard, fabric graph |
+| GET | `/api/nodes`, `/api/nodes/{linux\|windows}` | Node telemetry |
+| GET | `/api/nodes/{node}/processes?limit=12` | Top processes |
+| POST | `/api/nodes/{node}/processes/{pid}/kill` | Kill a process |
+| GET/POST | `/api/nodes/linux/systemd`, `/api/nodes/linux/systemd/action` | List / control systemd units (`start\|stop\|restart\|enable\|disable`) |
+| GET/POST | `/api/nodes/windows/services`, `/api/nodes/windows/services/action` | List / control Windows services |
+| GET/POST | `/api/subsystems` | List / create (returns API key once) |
+| GET/PATCH/DELETE | `/api/subsystems/{id}` (`?force=true` to tear down) | Inspect / edit quotas / delete |
+| POST | `/api/subsystems/{id}/rotate-key` | Rotate and reveal new API key |
+| GET/POST/DELETE | `/api/volumes`, `/api/volumes/{id}` | Volumes |
+| GET/POST | `/api/instances`, `/api/instances/{id}/action`, `/api/instances/{id}/logs` | Instances |
+| GET/POST | `/api/discovery`, `/api/discovery/launch` | Scan OS services/apps and launch a discovered item as a subsystem or instance |
+| GET/POST/DELETE | `/api/services`, `/api/services/{id}`, `/api/services/{id}/test` | Gateway services and probes |
+| GET | `/api/events?limit=300` | Audit log |
+| GET/POST | `/api/blueprints`, `/api/blueprints/{id}`, `/api/blueprints/{id}/deploy` | Blueprint catalog, custom JSON, deploy to a new subsystem |
+| POST | `/api/blueprints/from-subsystem/{sid}` | Save a live subsystem as a custom blueprint |
+| GET/POST | `/api/deployments`, `/api/deployments/{id}/rollback` | Deployment history and rollback/redeploy |
+| GET/POST/PATCH/DELETE | `/api/secrets`, `/api/secrets/{id}` | Write-only encrypted secrets (values never returned) |
+| GET | `/api/health/checks`, `/api/health/incidents` | Health checks and incident timeline |
+| PATCH/POST | `/api/health/checks/{id}`, `/api/health/checks/{id}/run` | Configure / probe now |
+| GET/POST/PATCH/DELETE | `/api/alerts/channels`, `/api/alerts/channels/{id}`, `/test` | Alert channels, testing, delivery log (`/api/alerts/deliveries`) |
+| GET/POST/PATCH/DELETE | `/api/jobs`, `/api/jobs/{id}`, `/api/jobs/{id}/run`, `/api/job-runs` | Scheduled jobs and runs |
+| GET/POST/DELETE | `/api/backups`, `/api/volumes/{id}/backup`, `/api/backups/{id}/restore`, `/download` | Backups and restore |
+| GET | `/api/recovery` | Native boot recovery status, last result and drive state |
+| GET | `/api/nodes/linux/ports`, `/firewall`, `/automation`, `/updates`, `/users`, `/disk?path=` | Linux toolkit |
+| GET/POST | `/api/nodes/windows/ports`, `/tasks`, `/tasks/action`, `/events`, `/firewall`, `/firewall/action`, `/startup`, `/updates`, `/drives` | Windows toolkit |
+| GET | `/api/files/defaults`, `/list`, `/read`, `/download` | Files |
+| POST | `/api/files/write`, `/mkdir`, `/delete` | File mutations (`root:true` for Linux root mode) |
+| WS | `/ws/terminal?node=linux\|windows&root=0\|1&cols=&rows=` | Terminals |
+| ANY | `/gw/{subsystem}/{service}/{path}` | Unified gateway (session or `X-API-Key`) |
+
+Example — launch an instance with a secret injected as an env var:
 ```bash
 # 1. store a secret (encrypted; the value is never returned again)
 curl -b cookies.txt -H 'Content-Type: application/json' \
   -d '{"subsystem_id":"sub-xxxxxx","name":"API_TOKEN","value":"s3cr3t"}' \
   http://127.0.0.1:8080/api/secrets
-
-# 2. launch an instance referencing its id
+# 2. launch and reference its id
 curl -b cookies.txt -H 'Content-Type: application/json' \
   -d '{"subsystem_id":"sub-xxxxxx","name":"api","node":"linux","image":"python:3.12-alpine","command":"python3 -m http.server 8000","cpu":0.25,"memory_mb":256,"port":8000,"publish_service":true,"secret_ids":["sec-xxxxxxxx"]}' \
   http://127.0.0.1:8080/api/instances
+# 3. deploy a built-in stack as a new subsystem (returns the new API key once)
+curl -b cookies.txt -H 'Content-Type: application/json' \
+  -d '{"subsystem_name":"my-stack"}' \
+  http://127.0.0.1:8080/api/blueprints/bp-builtin-cross-os-starter/deploy
 ```
 
-Trigger a build from CI with the build's webhook token:
+---
 
-```bash
-curl -fsS -X POST "https://stratos.example.com/api/hooks/github/<build-id>" \
-  -H "X-Stratos-Token: <build-webhook-secret>" \
-  -H "Content-Type: application/json" \
-  -d '{"ref":"refs/heads/main"}'
-```
+## Security model (read this)
 
-## Project layout
+Stratos is designed as a **single-operator, full-control local admin tool**. It deliberately exposes powerful capabilities behind one login.
 
-```
-stratos-control-plane/
-├── app/
-│   ├── main.py            FastAPI app, routes, exception handlers, lifecycle
-│   ├── cloud.py           subsystems, volumes, instances, services, probes, secret injection
-│   ├── blueprints.py      built-in/custom blueprints, deploy, rollback, {{build:…}} resolution
-│   ├── builds.py          Git clone → docker build → versioned tags, webhooks, auto-deploy
-│   ├── access.py          GitHub OAuth login, Tailscale Serve, Caddyfile generation
-│   ├── secrets_store.py   encrypted write-only secrets
-│   ├── crypto.py          Fernet vault key + encrypt/decrypt helpers
-│   ├── health.py          health checks, incidents, self-healing worker
-│   ├── alerts.py          alert channels, dispatch, delivery log
-│   ├── scheduler.py       cron parser/worker, jobs, backups, restore, offsite (restic/rclone)
-│   ├── logs_store.py      log shipper/indexer, search, 7-day retention, optional Loki push
-│   ├── metrics_exporter.py Prometheus text exposition for /metrics
-│   ├── metrics_hub.py     telemetry sampler, in-memory ring buffer, SQLite history
-│   ├── node_extras.py     ports, firewall, timers/cron, tasks, events, updates, users, disk
-│   ├── gateway.py         /gw reverse proxy
-│   ├── terminal.py        Linux PTY + Windows line-mode WebSocket sessions
-│   ├── files_api.py       Linux/Windows/root file operations
-│   ├── linux_node.py      telemetry, processes, systemd
-│   ├── windows_node.py    PowerShell adapter, services, supervised processes
-│   ├── root_helper.py     privileged Docker + nsenter helper
-│   ├── auth.py, db.py, audit.py, config.py
-├── cli/
-│   ├── stratos            launcher for the CLI
-│   ├── stratos_cli.py     argparse CLI
-│   ├── stratos_client.py  stdlib HTTP client with session login
-│   └── mcp_server.py      stdio MCP server (JSON-RPC)
-├── web/
-│   ├── index.html
-│   └── assets/            core.js, views.js, app.css, icons.svg, favicon.svg, fonts/, vendor/
-├── scripts/               stratos.service (systemd template), reset_password.py
-├── examples/
-│   ├── github-actions/stratos-deploy.yml
-│   └── monitoring/        Prometheus + Loki + Grafana Compose stack
-├── .github/workflows/ci.yml
-├── requirements.txt
-├── run.sh
-├── LICENSE                MIT
-├── THIRD_PARTY_NOTICES.md
-└── README.md
-```
+- **Strong points**: admin password stored in `data/admin-password.txt` (`0600`) and hashed with PBKDF2-SHA256 in SQLite; hashed session tokens in HttpOnly `SameSite=Lax` cookies; login rate limiting per IP; API keys stored only as hashes, shown once, scoped to one subsystem; gateway strips session cookies before proxying; every Docker/PowerShell argument is validated/quoted and scripts are passed encoded, never interpolated into a shell string.
+- **Vault encryption**: secrets and alert-channel credentials are Fernet-encrypted with `data/secrets.key` (`0600`, generated automatically). Back up that key together with the SQLite database — without it those values cannot be decrypted. Secret values are never returned by the API after saving; they are only decrypted in memory at launch or alert-send time. Note that a secret injected into a container/process is part of that runtime's environment (visible to anyone who can inspect the container or process on the host), just like any environment variable.
+- **Self-healing & scheduler powers**: auto-restart, scheduler `run_command` jobs (with optional root on Linux), Windows Task Scheduler, firewall and service controls all run with the same privileges as the rest of Stratos. Changes are confirmed in the UI and recorded in the Activity log.
+- **Root on Linux**: the backend user belongs to the `docker` group. That is already root-equivalent on the host; Stratos turns it into explicit, audited features: root terminal, root file mode, systemd actions, process-kill fallback. Only use this on a machine you control.
+- **Windows Administrator**: Windows actions run as the Administrator account visible to WSL. Anyone with Stratos access can control Windows services and files.
+- **No TLS**: the default is `127.0.0.1` plain HTTP. If you bind to another interface, put it behind a TLS reverse proxy or private network (e.g. Tailscale) and use a strong password.
+- **Not multi-tenant**: there is one admin account and all subsystems share the same two nodes. Subsystem API keys restrict gateway access per subsystem; they are not a full IAM system.
+- **File and terminal access is intentionally unrestricted** within OS permissions (plus root mode on Linux). Deleting protected system paths is blocked in the Files UI/API, but a root shell can still do anything you type.
 
-`data/` is created at runtime and is ignored by git. It holds `stratos.db`, `admin-password.txt`, `secrets.key`, `server.pid`, logs, `backups/`, temporary `builds/` clones and the generated `Caddyfile`.
+---
 
-## Security model
+## Design notes & current limits
 
-Stratos is a **single-operator, full-control tool**: one admin account deliberately exposes powerful capabilities. Protect access accordingly.
+- **Local single-host cloud** — “sub-systems” are isolated networks/workspaces/quotas on this Linux+Windows pair, not remote regions or VMs. Auto CIDR allocation uses `172.30.1.0/24`, `.2.0/24`, … and avoids overlap with existing subsystems.
+- **Windows processes are supervised PowerShell processes**, not Windows containers or VMs. The built-in echo API is a real HTTP server; custom commands can be any long-running or one-shot PowerShell. CPU/memory are quota units, not OS-enforced caps.
+- **Gateway is HTTP-only**; it assumes upstreams speak HTTP. A service handling another protocol can still be published and started, but probe/gateway requests will fail. Responses are buffered (not streamed) with a 30 s timeout.
+- **Terminal on Windows is line-mode** (no interactive full-screen console apps like `vim`/`top` over the pipe); Linux is a full PTY.
+- **Linux container ports are published on `127.0.0.1`** inside WSL2. Windows reaches them via `localhost`; they are not exposed to the LAN.
+- **Volumes have no hard size limit**; quota `quota_volumes` counts volumes, and Docker reports no size until written.
+- **File transfers**: 5 MB upload limit, 6 MB download limit, 512 KB text preview, text content truncated to the newest 300–2000 log lines. Windows file reads are loaded through PowerShell stdout.
+- **Orphan cleanup**: instance deletion removes containers/processes, services, health checks and Windows instance directories. If the process crashes mid-launch a labeled Docker container or directory may need manual cleanup (all managed Linux resources carry `stratos.managed=true`).
+- **Blueprints & rollback**: rollback/redeploy is destructive by design — it tears down the subsystem and recreates it from the stored definition, so runtime data written after the original deploy is lost (back it up first) and the gateway API key changes. Blueprints create new subsystems rather than upgrading an existing one in place.
+- **Secrets rotation**: rotating a secret affects future launches; already-running containers/processes keep the value they started with (a Windows process restart re-reads its start script, a Linux container restart keeps its original env). Delete and relaunch to pick up a rotated value.
+- **Health checks** probe from the Linux node using the published port; TCP/HTTP only. `auto-restart` restarts the whole instance, not in-place repair. Checks are paused for intentionally stopped instances.
+- **Scheduler/backups**: cron uses server local time; jobs run at most once per minute; `run_command` has a 120 s timeout. Linux backups are `.tar.gz` archives under `data/backups/` (6 MB download cap is only for Files, backups stream via their own endpoint); Windows zips stay in `C:\ProgramData\Stratos\backups` and are not downloadable through Stratos. Restoring requires stopping attached instances first. Database backups include a copy of `secrets.key`; protect `data/backups/` accordingly.
+- **Node toolkits**: ports, timers/cron, users/SSH, packages and disk usage are read-only views; firewall mutation is Windows-only via rule enable/disable (UFW editing is done in a root terminal). Windows Scheduled Tasks with unknown authors/paths still run as whatever account Windows configured. Disk usage on very large folders can take several seconds (25 s scan limit) and is cached for 25 s.
+- **Docker group caveat** and **single admin account** as above.
 
-- Admin password is stored in `data/admin-password.txt` (`0600`) and hashed with PBKDF2-SHA256 in SQLite. Sessions are random 256-bit tokens stored hashed, delivered as HttpOnly `SameSite=Lax` cookies. Login attempts are rate-limited per IP.
-- **GitHub OAuth** is an alternative login for the same admin account. Only GitHub usernames on the allowlist are accepted; the allowlist is not per-user authorization. OAuth client secret, allowlist and public domain are encrypted at rest with the vault key. Password login for the admin user remains available as a fallback; the flow uses a 10-minute HttpOnly state cookie and requests only the `read:user` scope.
-- **Tailscale Serve** is enabled per host as tailnet-only HTTPS on port 8443 and never enables Funnel. The service still listens on loopback; existing Serve/Funnel mappings are never rewritten.
-- **Caddy** is optional and never started by Stratos; if you run it for a public domain, it exposes the admin UI to the internet, so use GitHub OAuth and/or a strong password.
-- **Metrics**: `/metrics` is unauthenticated by default on loopback. If Stratos is reachable beyond loopback, set `STRATOS_METRICS_TOKEN`. The metrics endpoint exposes resource names, counts and statuses — not secrets or environment values.
-- **Builds**: webhook secrets are random 32-character values stored encrypted (Fernet) and verified with constant-time comparison (HMAC-SHA256 for GitHub, header token for CI). Builds execute `git clone` with the host's credentials and `docker build` with the Docker daemon's privileges; only configure repositories you trust. The token/HMAC authenticates the trigger, not the repository contents.
-- **Offsite backups** decrypt only the secrets selected on the job and pass them as environment variables to `restic`/`rclone`; job output is stored in `job_runs` and can include repository/bucket paths, so treat job runs as sensitive.
-- Subsystem API keys are stored only as SHA-256 hashes, shown once and scoped to one subsystem. The gateway strips session cookies, API-key headers and `Authorization` before proxying.
-- Inputs to Docker and PowerShell are validated, quoted or passed base64-encoded — never interpolated into a shell string.
-- Secrets, alert credentials, OAuth settings and webhook secrets are encrypted at rest with `data/secrets.key` (`0600`). Back up that key with the database. A secret injected into a container/process is visible in that runtime's environment to anyone who can inspect processes on the host, as with any env var.
-- **CLI & MCP server** log in with the admin password and therefore have full operator privileges. The MCP stdio server is meant to be launched by your MCP client; do not expose it over a network.
-- **Linux root access**: the backend runs as an unprivileged user, but that user is in the `docker` group — already root-equivalent on the host. Explicit root operations (root terminal, root file mode, systemd actions, process-kill fallback, root backup jobs) use a short-lived privileged container that enters the host namespaces.
-- **Windows Administrator**: Windows actions run as the Windows account visible to WSL. Anyone with Stratos access can control Windows services, tasks, firewall rules and files.
-- **Transport**: the default bind is `127.0.0.1` over plain HTTP. If you bind elsewhere, put Stratos behind TLS (Caddy or Tailscale Serve) and a strong password.
-- **Not multi-tenant**: there is one admin login; subsystem API keys restrict gateway routes per subsystem but are not a full IAM system.
-- Never commit `data/`, `*.key`, `*.db`, backups, `.env` files or logs. The included `.gitignore` covers these.
-
-## Design notes & limits
-
-- Local single-host cloud: subsystems are isolated networks/workspaces/quotas on one Linux + Windows pair, not remote regions or VMs.
-- Windows instances are supervised PowerShell processes; they are not Windows containers or VMs. Linux container ports are published on loopback inside WSL and reachable from Windows through localhost forwarding.
-- Gateway is HTTP-only and buffers responses (30 s timeout); WebSocket upgrade is not supported through `/gw`.
-- Terminal: full PTY bash on Linux; line-mode PowerShell on Windows (no full-screen interactive console apps).
-- Health checks probe from the Linux node. TCP/HTTP only. Auto-restart restarts the instance rather than repairing it in place. Intentionally stopped instances pause checks.
-- Scheduler cron uses server local time; `run_command` has a 120 s timeout. Linux backup archives are stored in `data/backups/`; Windows zips are stored on the Windows host and are not downloadable through Stratos. Restores require attached running instances to be stopped. Database backups include a copy of `secrets.key`.
-- Rollback/redeploy is destructive by design and replaces the subsystem rather than upgrading in place. Back up volumes first if you need runtime data. Rotating a secret only affects future launches.
-- **Builds**: run only on the Linux host (`git` and `docker` required). One clone/build per build configuration at a time; clone timeout 240 s, Docker build timeout 900 s, log tail ~9 KB. Image tags are `stratos/<name>:vN`; each build increments N, and `:latest` follows the newest successful image. Auto-deploy creates `<prefix>-vN` as a brand-new subsystem and leaves old versions running — delete retired subsystems manually. If a deploy fails, the built image and build succeed; the deploy error is shown on the build and in Activity. Deleting a build or blueprint does not remove Docker images or deployed subsystems. Private repositories rely on host git credentials; there is no GitHub App integration or in-app credential store.
-- **Logs**: indexed logs are retained 7 days and search is substring matching (not full-text ranked). The shipper captures the latest 300 Docker log lines per container per poll and polls Windows logs every ~20 s, so very high-volume workloads can miss lines between polls. Loki pushing is best-effort.
-- **Metrics**: persisted history samples node CPU/memory/disk/processes every 30 s, retained 7 days and downsampled to about 400 points; `/metrics` is rendered on each scrape from live state and SQLite. Build/health/job metrics reflect the current state at scrape time.
-- **OAuth**: requires a real GitHub OAuth App (client ID/secret) and a callback URL reachable by GitHub; `STRATOS_PUBLIC_URL` should match the external URL when behind Caddy. `STRATOS_GITHUB_OAUTH_BASE` / `STRATOS_GITHUB_API_BASE` exist for mock testing and GitHub Enterprise-style endpoints. GitHub OAuth does not create separate Stratos users or roles.
-- **Tailscale**: requires the `tailscale` CLI, a connected tailnet and permission to run `tailscale serve`. Stratos reserves HTTPS port 8443 for itself and refuses if that port/path is used by another proxy. Disabling removes only the 8443 mapping.
-- **Caddyfile**: generated into `data/Caddyfile`; when no public domain is saved the placeholder `stratos.example.com` is used. Stratos validates with the local `caddy` binary if present but never starts or reloads Caddy itself.
-- **Offsite backups**: run on the Linux host with `restic` or `rclone` installed; commands time out after 600 s. Paths must exist and be absolute (up to 20); the default is `data/backups`. Windows volume zips remain on Windows. restic auto-initialises a missing repository; rclone uses `copy` (never deletes destination files). Secret values are passed through the environment, not stored on the job.
-- **CLI/MCP**: authenticate with the admin username/password session; OAuth and API-key auth are not used. The MCP server is stdio-only (no HTTP/SSE transport).
-- Toolkit tabs: Linux firewall and timers/cron are read-only views (edit rules in the root terminal); Windows firewall and Task Scheduler actions are live controls. Disk usage scans are capped at 25 s and cached briefly.
-- Windows `Get-WinEvent` and `Get-HotFix` availability depends on the installed PowerShell/.NET version.
-
-## Third-party components
-
-Bundled frontend assets (xterm.js, xterm addon-fit, Lucide icons, Inter, JetBrains Mono) are distributed under their respective open-source licenses — see `THIRD_PARTY_NOTICES.md`. Python dependencies are installed from `requirements.txt` under their own licenses. The optional example stack (`examples/monitoring/`) references Prometheus, Loki and Grafana container images under their own licenses.
-
-## License
-
-MIT — see [LICENSE](LICENSE). Copyright (c) 2026 cwman402.
-
-![Stratos Control Plane](Stratos.jpg)
+Built for this machine: Ubuntu 24.04.5 LTS on WSL2 (Docker 29.10, Python 3.12) + Windows 11 (Build 26300, PowerShell 5.1).

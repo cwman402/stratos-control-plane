@@ -153,6 +153,7 @@
     'instance.stop': { icon: 'square', label: 'Instance stopped' },
     'instance.restart': { icon: 'rotate-cw', label: 'Instance restarted' },
     'instance.delete': { icon: 'trash-2', label: 'Instance deleted' },
+    'system.recover': { icon: 'shield-check', label: 'Boot recovery' },
     'service.register': { icon: 'link-2', label: 'Service registered' },
     'service.delete': { icon: 'x', label: 'Service removed' },
     'service.test': { icon: 'zap', label: 'Reachability tested' },
@@ -587,6 +588,7 @@
           <td>${endpoint}</td>
           <td>${instanceStatusBadge(i)}</td>
           <td class="actions"><div class="cell-actions">
+            ${i.node === 'linux' ? `<button type="button" class="btn btn-ghost btn-icon btn-sm" data-inst-action="terminal" data-id="${esc(i.id)}" ${running ? 'title="Open container shell" aria-label="Open container shell"' : 'disabled title="Start the instance to open a shell" aria-label="Open container shell"'} >${icon('terminal')}</button>` : ''}
             <button type="button" class="btn btn-ghost btn-icon btn-sm" data-inst-action="logs" data-id="${esc(i.id)}" title="View logs" aria-label="View logs">${icon('file-text')}</button>
             ${running
               ? `<button type="button" class="btn btn-ghost btn-icon btn-sm" data-inst-action="stop" data-id="${esc(i.id)}" title="Stop instance" aria-label="Stop">${icon('square')}</button>`
@@ -634,6 +636,11 @@
       const inst = (state.instances || []).find((i) => i.id === btn.dataset.id);
       if (!inst) return;
       const action = btn.dataset.instAction;
+      if (action === 'terminal') {
+        state.terminalPref = { node: 'linux', root: false, instanceId: inst.id, instanceName: inst.name };
+        S.go('terminal');
+        return;
+      }
       if (action === 'logs') { openLogsModal(inst); return; }
       if (action === 'delete') {
         const ok = await confirmDialog({
@@ -868,16 +875,20 @@
     const attached = vols.filter((x) => x.attached_to).length;
     const rows = vols.map((x) => {
       const sc = hexForSubsystem(x.subsystem_id);
+      const isDrive = x.driver === 'drive';
+      const pathCell = isDrive
+        ? `<code class="mono" style="font-size:11.3px;color:var(--text-2)" title="${esc(x.mountpoint || '')}">${esc(truncate(x.mountpoint || '—', 34))}</code> <button type="button" class="btn btn-ghost btn-icon btn-sm" data-copy="${esc(x.mountpoint || '')}" title="Copy Linux path" aria-label="Copy Linux path">${icon('copy')}</button><div class="cell-sub mono" style="font-size:10.6px" title="${esc(x.windows_path || '')}">Win: ${esc(truncate(x.windows_path || '—', 34))}</div>`
+        : `<code class="mono" style="font-size:11.3px;color:var(--text-2)" title="${esc(x.mountpoint || '')}">${esc(truncate(x.mountpoint || '—', 38))}</code> <button type="button" class="btn btn-ghost btn-icon btn-sm" data-copy="${esc(x.mountpoint || '')}" title="Copy mountpoint" aria-label="Copy mountpoint">${icon('copy')}</button>`;
       return `<tr>
         <td><div class="cell-entity"><span class="file-ico">${icon('hard-drive')}</span><div class="cell-stack"><div class="cell-main">${esc(x.name)}</div><div class="cell-sub mono">${esc(x.id)}</div></div></div></td>
         <td><span style="display:inline-flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:3px;background:${sc};flex:none"></span>${esc(x.subsystem_name || '—')}</span></td>
         <td>${osChip(x.node)}</td>
-        <td><span class="badge ${x.driver === 'local' ? 'blue' : 'violet'}">${esc(x.driver)}</span></td>
-        <td><code class="mono" style="font-size:11.3px;color:var(--text-2)" title="${esc(x.mountpoint || '')}">${esc(truncate(x.mountpoint || '—', 38))}</code> <button type="button" class="btn btn-ghost btn-icon btn-sm" data-copy="${esc(x.mountpoint || '')}" title="Copy mountpoint" aria-label="Copy mountpoint">${icon('copy')}</button></td>
+        <td><span class="badge ${x.driver === 'local' ? 'blue' : isDrive ? 'teal' : 'violet'}">${esc(x.driver)}</span></td>
+        <td>${pathCell}</td>
         <td>${x.attached_to ? `<span class="badge amber">${icon('box')} ${esc(x.attached_to.name)}</span>` : '<span class="dim">Unattached</span>'}</td>
         <td style="color:var(--text-3);white-space:nowrap">${esc(fmtDate(x.created_at))}</td>
         <td class="actions"><div class="cell-actions">
-          <button type="button" class="btn btn-ghost btn-icon btn-sm" data-vol-backup="${esc(x.id)}" title="Back up now" aria-label="Back up volume">${icon('hard-drive')}</button>
+          <button type="button" class="btn btn-ghost btn-icon btn-sm" data-vol-backup="${esc(x.id)}" ${isDrive ? 'disabled title="Shared drive volumes are not archived by Stratos backups"' : 'title="Back up now"'} aria-label="Back up volume">${icon('hard-drive')}</button>
           <button type="button" class="btn btn-ghost btn-icon btn-sm danger" data-vol-delete="${esc(x.id)}" ${x.attached_to ? 'disabled title="Detach by deleting the instance first"' : 'title="Delete volume"'} aria-label="Delete volume">${icon('trash-2')}</button>
         </div></td>
       </tr>`;
@@ -885,21 +896,21 @@
 
     v.innerHTML = `
       <div class="page-head">
-        <div><h1 class="page-title">Storage</h1><p class="page-sub">Persistent volumes for Linux containers (Docker volumes) and Windows workloads (host directories).</p></div>
+        <div><h1 class="page-title">Storage</h1><p class="page-sub">Persistent volumes for Linux containers and Windows workloads — Docker volumes, Windows directories, and shared Windows drives.</p></div>
         <div class="page-actions"><button type="button" class="btn btn-primary" data-action="new-volume">${icon('plus')}Create volume</button></div>
       </div>
       <section class="card">
         <div class="toolbar">
-          <div class="toolbar-left"><span class="badge gray">${vols.length} volume${vols.length === 1 ? '' : 's'}</span><span class="badge ${attached ? 'amber' : 'gray'}">${attached} attached</span><span class="badge blue">${vols.filter((x) => x.node === 'linux').length} Linux</span><span class="badge violet">${vols.filter((x) => x.node === 'windows').length} Windows</span></div>
+          <div class="toolbar-left"><span class="badge gray">${vols.length} volume${vols.length === 1 ? '' : 's'}</span><span class="badge ${attached ? 'amber' : 'gray'}">${attached} attached</span><span class="badge blue">${vols.filter((x) => x.node === 'linux').length} Linux</span><span class="badge violet">${vols.filter((x) => x.node === 'windows').length} Windows</span><span class="badge teal">${vols.filter((x) => x.node === 'shared').length} Shared</span></div>
         </div>
         ${vols.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Volume</th><th>Subsystem</th><th>Node</th><th>Driver</th><th>Mountpoint</th><th>Attached to</th><th>Created</th><th class="actions"></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty">
           <div class="empty-ico">${icon('hard-drive')}</div>
           <h3>No volumes yet</h3>
-          <p>Create a Docker volume on Linux or a directory on Windows, then attach it to an instance at launch. Volumes live inside a subsystem and count against its volume quota.</p>
+          <p>Create a Docker volume on Linux, a directory on Windows, or a shared volume on a mounted Windows drive (such as a 1 PB Tele2Drive at T:), then attach it to an instance at launch. Volumes live inside a subsystem and count against its volume quota.</p>
           <button type="button" class="btn btn-primary" data-action="new-volume">${icon('plus')}Create volume</button>
         </div>`}
       </section>
-      <div class="hint" style="margin-top:14px">Docker volumes use the <span class="mono">local</span> driver and have no hard size cap; Windows volumes are plain directories under <span class="mono">C:\\ProgramData\\Stratos\\volumes</span>. Deleting an instance never deletes its volumes.</div>`;
+      <div class="hint" style="margin-top:14px">Docker volumes use the <span class="mono">local</span> driver; Windows volumes are plain directories under <span class="mono">C:\\ProgramData\\Stratos\\volumes</span>. Shared drive volumes create a folder at <span class="mono">&lt;drive&gt;:\\Stratos\\&lt;subsystem&gt;\\&lt;name&gt;</span> on the Windows drive and bind-mount it at <span class="mono">/mnt/&lt;drive&gt;/Stratos/…</span> for Linux containers. Deleting an instance never deletes its volumes; removing a shared-drive volume only removes the Stratos registration and keeps data on the drive.</div>`;
 
     v.onclick = async (e) => {
       const cv = e.target.closest('[data-action="new-volume"]');
@@ -918,31 +929,42 @@
       if (!del || del.disabled) return;
       const vol = (state.volumes || []).find((x) => x.id === del.dataset.volDelete);
       if (!vol) return;
+      const isDriveVol = vol.driver === 'drive';
       const ok = await confirmDialog({
         title: `Delete volume "${vol.name}"?`,
-        message: `This permanently removes the ${vol.node === 'linux' ? 'Docker volume' : 'Windows directory'} at <code style="font-family:var(--mono);font-size:11.5px">${esc(vol.mountpoint || vol.id)}</code> and all data inside it.`,
-        confirmLabel: 'Delete volume', danger: true,
+        message: isDriveVol
+          ? `This removes the Stratos registration for the shared-drive volume at <code style="font-family:var(--mono);font-size:11.5px">${esc(vol.windows_path || vol.mountpoint || vol.id)}</code>. Data already stored on the drive is left untouched.`
+          : `This permanently removes the ${vol.node === 'linux' ? 'Docker volume' : 'Windows directory'} at <code style="font-family:var(--mono);font-size:11.5px">${esc(vol.mountpoint || vol.id)}</code> and all data inside it.`,
+        confirmLabel: isDriveVol ? 'Remove registration' : 'Delete volume', danger: true,
       });
       if (!ok) return;
       setBtnBusy(del, true);
       try {
         await api(`/volumes/${vol.id}`, { method: 'DELETE' });
-        toast(`Volume "${vol.name}" deleted`, 'success');
+        toast(isDriveVol ? `Volume "${vol.name}" registration removed — data kept on drive` : `Volume "${vol.name}" deleted`, 'success');
         await viewStorage(true);
       } catch (err) { toast(err.message, 'error'); setBtnBusy(del, false); }
     };
     v.oninput = null; v.onchange = null; v.onsubmit = null;
   }
 
-  function openCreateVolumeModal() {
+  async function openCreateVolumeModal() {
     const subs = state.subsystems || [];
     if (!subs.length) { toast('Create a subsystem first', 'info'); openSubsystemModal(); return; }
+    let drives = [];
+    try {
+      const res = await api('/nodes/windows/drives');
+      drives = res.drives || [];
+    } catch (err) { drives = []; }
+    if (!drives.length) drives = [{ letter: 'T', label: 'Windows drive T:', fs: '', total_gb: null }];
     let node = 'linux';
     const subOpts = subs.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.id)} · ${s.usage.volumes || 0}/${s.quota_volumes} volumes</option>`).join('');
+    const driveOpts = drives.map((d) => `<option value="${esc(d.letter || String(d.name || 'T').replace(':', ''))}">${esc(d.letter || String(d.name || 'T').replace(':', ''))}: ${esc(d.label || d.volume_name || 'Drive')} · ${esc(d.fs || 'disk')}${d.total_gb != null ? ' · ' + esc(fmtNum(d.total_gb, 0)) + ' GB' : ''}</option>`).join('');
     const body = `<form id="vol-form" autocomplete="off" novalidate>
       <div class="form-error" id="vol-error">${icon('triangle-alert')}<span></span></div>
       <div class="field"><label for="vol-sub">Subsystem</label><select class="input" id="vol-sub">${subOpts}</select></div>
-      <div class="field"><label>Backend</label><div class="seg" id="vol-node"><button type="button" class="seg-btn active" data-node="linux">${icon('terminal')}Linux · Docker volume</button><button type="button" class="seg-btn win" data-node="windows">${icon('app-window')}Windows · directory</button></div></div>
+      <div class="field"><label>Backend</label><div class="seg" id="vol-node"><button type="button" class="seg-btn active" data-node="linux">${icon('terminal')}Linux · Docker volume</button><button type="button" class="seg-btn win" data-node="windows">${icon('app-window')}Windows · directory</button><button type="button" class="seg-btn" data-node="shared">${icon('hard-drive')}Shared · Windows drive</button></div></div>
+      <div class="field" id="vol-drive-wrap" style="display:none"><label for="vol-drive">Windows drive</label><select class="input input-mono" id="vol-drive">${driveOpts}</select><div class="hint">The drive must already be mounted on the Windows host (for example Tele2Drive at T:). Stratos mounts it into WSL at <span class="mono">/mnt/&lt;letter&gt;</span> automatically for Linux containers.</div></div>
       <div class="field"><label for="vol-name">Volume name <span class="opt">lowercase, hyphens</span></label><input class="input input-mono" id="vol-name" maxlength="30" placeholder="e.g. app-data" spellcheck="false" /></div>
       <div class="form-inline-note" id="vol-note"></div>
       <div class="modal-foot" style="padding:16px 0 0;margin-top:4px"><button type="button" class="btn btn-secondary" data-close>Cancel</button><button type="submit" class="btn btn-primary" id="vol-submit">${icon('plus')}Create volume</button></div>
@@ -956,20 +978,29 @@
         const note = el.querySelector('#vol-note');
         const errBox = el.querySelector('#vol-error');
         const submit = el.querySelector('#vol-submit');
+        const driveWrap = el.querySelector('#vol-drive-wrap');
+        const driveSel = el.querySelector('#vol-drive');
         const syncNote = () => {
           const sid = el.querySelector('#vol-sub').value;
           const name = nameInput.value.trim() || '<name>';
-          note.innerHTML = node === 'linux'
-            ? `${icon('hard-drive')}<div>A Docker volume named <b style="font-family:var(--mono);font-size:11.5px">stratos-${esc(sid)}-${esc(name)}</b> is created on the Linux node. Attach it at launch with a mount path such as <b>/data</b>.</div>`
-            : `${icon('hard-drive')}<div>A directory is created on the Windows host at <b style="font-family:var(--mono);font-size:11.5px">C:\\ProgramData\\Stratos\\volumes\\vol-…</b>. Use its path in your PowerShell command.</div>`;
+          const letter = (driveSel && driveSel.value) || 'T';
+          if (node === 'shared') {
+            note.innerHTML = `${icon('hard-drive')}<div>A folder is created at <b style="font-family:var(--mono);font-size:11.5px">${esc(letter)}:\\Stratos\\${esc(sid)}\\${esc(name)}</b> on the Windows drive, mounted for Linux at <b style="font-family:var(--mono);font-size:11.5px">/mnt/${esc(letter.toLowerCase())}/Stratos/${esc(sid)}/${esc(name)}</b>. Attach it to Linux containers (with a container mount path such as <b>/data</b>) or Windows processes (starts in the folder; path in <span class="mono">$env:STRATOS_VOLUME_PATH</span>).</div>`;
+          } else if (node === 'linux') {
+            note.innerHTML = `${icon('hard-drive')}<div>A Docker volume named <b style="font-family:var(--mono);font-size:11.5px">stratos-${esc(sid)}-${esc(name)}</b> is created on the Linux node. Attach it at launch with a mount path such as <b>/data</b>.</div>`;
+          } else {
+            note.innerHTML = `${icon('hard-drive')}<div>A directory is created on the Windows host at <b style="font-family:var(--mono);font-size:11.5px">C:\\ProgramData\\Stratos\\volumes\\vol-…</b>. Use its path in your PowerShell command.</div>`;
+          }
         };
         el.querySelector('#vol-node').addEventListener('click', (e) => {
           const b = e.target.closest('[data-node]');
           if (!b) return;
           node = b.dataset.node;
           el.querySelectorAll('#vol-node .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+          if (driveWrap) driveWrap.style.display = node === 'shared' ? '' : 'none';
           syncNote();
         });
+        if (driveSel) driveSel.addEventListener('change', syncNote);
         el.querySelector('#vol-sub').addEventListener('change', syncNote);
         nameInput.addEventListener('input', () => {
           nameInput.value = nameInput.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
@@ -982,8 +1013,10 @@
           const name = nameInput.value.trim();
           if (!/^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$/.test(name)) { showFormError(errBox, 'Volume name must be 2–30 lowercase letters, numbers or hyphens.'); return; }
           setBtnBusy(submit, true);
+          const payload = { subsystem_id: el.querySelector('#vol-sub').value, name, node };
+          if (node === 'shared') payload.drive = (driveSel && driveSel.value) || 'T';
           try {
-            await api('/volumes', { method: 'POST', body: { subsystem_id: el.querySelector('#vol-sub').value, name, node } });
+            await api('/volumes', { method: 'POST', body: payload });
             closeModal();
             toast(`Volume "${name}" created`, 'success');
             await refreshCurrent();
@@ -1754,6 +1787,7 @@
     if (state.route !== 'terminal') return;
     state.terminalPref = state.terminalPref || { node: 'linux', root: false };
     if (state.terminalPref.root && state.terminalPref.node !== 'linux') state.terminalPref.root = false;
+    if (state.terminalPref.instanceId) { state.terminalPref.root = false; state.terminalPref.node = 'linux'; }
     if (!window.Terminal || !window.FitAddon) {
       view().innerHTML = `<div class="error-state"><div class="e-ico">${icon('triangle-alert')}</div><h3>Terminal assets did not load</h3><p>The xterm.js bundle at /assets/vendor is missing.</p></div>`;
       return;
@@ -1800,16 +1834,17 @@
       const pref = state.terminalPref;
       const isLinux = pref.node === 'linux';
       $$('#term-os .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.os === pref.node));
+      const inContainer = !!(isLinux && pref.instanceId);
       const rootCb = $('#term-root');
       const rootWrap = $('#term-root-wrap');
-      rootCb.checked = isLinux && !!pref.root;
-      rootCb.disabled = !isLinux;
-      rootWrap.classList.toggle('disabled', !isLinux);
-      rootWrap.title = !isLinux ? 'Root shell applies to the Linux node only' : (pref.root ? 'Disable root shell' : 'Enable an unrestricted root shell on the Linux host');
-      $('#term-root-note').classList.toggle('hidden', !(isLinux && pref.root));
+      rootCb.checked = isLinux && !inContainer && !!pref.root;
+      rootCb.disabled = !isLinux || inContainer;
+      rootWrap.classList.toggle('disabled', !isLinux || inContainer);
+      rootWrap.title = inContainer ? 'Root shell applies to host terminals only' : (!isLinux ? 'Root shell applies to the Linux node only' : (pref.root ? 'Disable root shell' : 'Enable an unrestricted root shell on the Linux host'));
+      $('#term-root-note').classList.toggle('hidden', !(isLinux && !inContainer && pref.root));
       const linuxHost = (state.nodes && state.nodes.linux && state.nodes.linux.hostname) || 'Linux host';
       $('#term-hint').innerHTML = isLinux
-        ? (pref.root ? `Root shell · bash on <code>${esc(linuxHost)}</code> via privileged helper` : 'Real PTY · bash on Linux')
+        ? (inContainer ? `Shell inside container <b>${esc(pref.instanceName || pref.instanceId)}</b> · type <code>exit</code> to close` : (pref.root ? `Root shell · bash on <code>${esc(linuxHost)}</code> via privileged helper` : 'Real PTY · bash on Linux'))
         : 'Line-mode PowerShell · commands run on the Windows host';
     }
 
@@ -1821,7 +1856,9 @@
       const holder = $('#terminal');
       holder.innerHTML = '';
       const caption = $('#term-caption');
-      caption.textContent = isLinux ? (pref.root ? 'root shell — Linux host' : 'bash — Linux host') : 'PowerShell — Windows host';
+      caption.textContent = isLinux
+        ? (pref.instanceId ? `container — ${pref.instanceName || pref.instanceId}` : (pref.root ? 'root shell — Linux host' : 'bash — Linux host'))
+        : 'PowerShell — Windows host';
       setTermStatus('Connecting…', '');
 
       const term = new window.Terminal({
@@ -1849,7 +1886,8 @@
       }
 
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${proto}//${location.host}/ws/terminal?node=${pref.node}&root=${isLinux && pref.root ? 1 : 0}&cols=${term.cols || 120}&rows=${term.rows || 32}`;
+      const instanceParam = isLinux && pref.instanceId ? `&instance=${encodeURIComponent(pref.instanceId)}` : '';
+      const url = `${proto}//${location.host}/ws/terminal?node=${pref.node}&root=${isLinux && pref.root ? 1 : 0}${instanceParam}&cols=${term.cols || 120}&rows=${term.rows || 32}`;
       let ws;
       try { ws = new WebSocket(url); } catch (err) { setTermStatus('WebSocket failed to open', 'err'); return; }
       s.ws = ws;
@@ -1895,8 +1933,10 @@
     $('#term-os').addEventListener('click', (e) => {
       const b = e.target.closest('[data-os]');
       if (!b) return;
-      if (b.dataset.os === state.terminalPref.node) return;
+      if (b.dataset.os === state.terminalPref.node && !state.terminalPref.instanceId) return;
       state.terminalPref.node = b.dataset.os;
+      state.terminalPref.instanceId = null;
+      state.terminalPref.instanceName = null;
       if (b.dataset.os !== 'linux') state.terminalPref.root = false;
       mountTerminal();
     });
@@ -1923,6 +1963,8 @@
     S.activeTerminalCleanup = () => {
       teardown();
       state.terminalPref.root = false;
+      state.terminalPref.instanceId = null;
+      state.terminalPref.instanceName = null;
       S.reconnectTerminal = null;
     };
 
@@ -3978,6 +4020,407 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Discovery & Create
+  // ---------------------------------------------------------------------------
+
+  const DISC_KIND_META = {
+    service: { icon: 'layers', label: 'Service' },
+    container: { icon: 'container', label: 'Container' },
+    image: { icon: 'box', label: 'Image' },
+    app: { icon: 'package', label: 'App' },
+  };
+
+  function discState() {
+    if (!state.discoveryFilter) state.discoveryFilter = { q: '', node: 'all', kind: 'all' };
+    if (!state.discoveryLimit) state.discoveryLimit = 120;
+    return state.discoveryFilter;
+  }
+
+  function discoveryMatches(item) {
+    const f = discState();
+    if (f.node !== 'all' && item.node !== f.node) return false;
+    if (f.kind !== 'all' && item.kind !== f.kind) return false;
+    const q = String(f.q || '').trim().toLowerCase();
+    if (!q) return true;
+    const hay = [
+      item.name, item.display_name, item.description, item.source, item.state, item.kind,
+      item.image, item.command, item.detail, item.path, item.version,
+      (item.notes || []).join(' '), (item.tags || []).join(' '),
+    ].join(' ').toLowerCase();
+    return hay.includes(q);
+  }
+
+  function discoveryStateBadge(item) {
+    const st = String(item.state || 'unknown').toLowerCase();
+    let cls = 'gray';
+    if (st === 'running') cls = 'green';
+    else if (st === 'active') cls = 'green';
+    else if (st.startsWith('active')) cls = 'green';
+    else if (st === 'available') cls = 'teal';
+    else if (st === 'installed') cls = 'blue';
+    else if (st === 'failed') cls = 'red';
+    else if (st) cls = 'amber';
+    return `<span class="badge ${cls}"><span class="dot ${cls === 'gray' || cls === 'teal' || cls === 'blue' ? '' : cls}"></span>${esc(item.state || 'unknown')}</span>`;
+  }
+
+  function discoveryResultsHTML() {
+    const data = state.discovery || { items: [] };
+    const all = data.items || [];
+    const filtered = all.filter(discoveryMatches);
+    const limit = state.discoveryLimit || 120;
+    const shown = filtered.slice(0, limit);
+    if (!shown.length) {
+      return `<div class="empty sm"><div class="empty-ico">${icon('search')}</div><h3>No matching discovered items</h3><p>Try a different search, node or type filter.</p></div>`;
+    }
+    const rows = shown.map((i) => {
+      const km = DISC_KIND_META[i.kind] || { icon: 'box', label: i.kind };
+      const details = [];
+      if (i.image) details.push(`<span class="mono" style="font-size:11.6px;color:var(--text-2)">${esc(truncate(i.image, 46))}</span>`);
+      if (i.path && !i.image) details.push(`<span class="mono dim" style="font-size:11.4px">${esc(truncate(i.path, 52))}</span>`);
+      if (i.detail) details.push(`<span class="dim" style="font-size:11.8px">${esc(truncate(i.detail, 72))}</span>`);
+      if ((i.ports || []).length) details.push(`<span class="dim" style="font-size:11.4px">ports ${esc(i.ports.join(', '))}</span>`);
+      const notes = (i.notes || []).filter(Boolean);
+      const noteLine = notes.length ? `<div class="cell-sub" style="color:#d9b56b;margin-top:3px" title="${esc(notes.join(' · '))}">${esc(truncate(notes.join(' · '), 74))}</div>` : '';
+      const detailHtml = details.length || noteLine
+        ? `<div class="cell-stack"><div>${details.join(' · ')}</div>${noteLine}</div>`
+        : '<span class="dim">—</span>';
+      const actions = i.managed
+        ? `<div class="cell-stack" style="align-items:flex-end"><span class="badge teal" title="${esc(notes.join(' · ') || 'Managed by Stratos')}">${icon('shield-check')}Managed</span>${i.managed_instance_id ? `<span class="mono dim" style="font-size:10.6px;margin-top:3px">${esc(i.managed_instance_id)}</span>` : ''}</div>`
+        : `<div class="cell-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-disc-action="instance" data-id="${esc(i.id)}" title="Launch as an instance in an existing subsystem">${icon('box')}Instance</button>
+            <button type="button" class="btn btn-primary btn-sm" data-disc-action="subsystem" data-id="${esc(i.id)}" title="Create a new subsystem and launch this item in it">${icon('layers')}Subsystem</button>
+          </div>`;
+      return `<tr>
+        <td><div class="cell-entity"><span class="cell-ico">${icon(km.icon)}</span><div class="cell-stack"><div class="cell-main">${esc(i.display_name || i.name)}</div><div class="cell-sub mono">${esc(i.source)}${i.version ? ' · ' + esc(i.version) : ''}</div></div></div></td>
+        <td>${osChip(i.node)}</td>
+        <td><span class="badge gray">${esc(km.label)}</span></td>
+        <td>${discoveryStateBadge(i)}</td>
+        <td>${detailHtml}</td>
+        <td class="actions">${actions}</td>
+      </tr>`;
+    }).join('');
+    const remaining = filtered.length - shown.length;
+    return `<div class="table-wrap"><table class="data">
+      <thead><tr><th>Discovered item</th><th>Node</th><th>Type</th><th>State</th><th>Details</th><th class="actions">Launch as</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    <div class="toolbar" style="border-top:1px solid var(--border);border-bottom:0">
+      <div class="dim" style="font-size:12px">Showing ${shown.length} of ${filtered.length} matching item${filtered.length === 1 ? '' : 's'} · ${all.length} discovered total</div>
+      ${remaining > 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-disc-action="more">${icon('chevron-down')}Show ${Math.min(120, remaining)} more</button>` : ''}
+    </div>`;
+  }
+
+  function drawDiscovery() {
+    const v = view();
+    if (!v || !state.discovery) return;
+    const data = state.discovery;
+    const sum = data.summary || {};
+    const lin = sum.linux || {};
+    const winS = sum.windows || {};
+    const f = discState();
+    const items = data.items || [];
+    const base = items.filter((i) => f.node === 'all' || i.node === f.node);
+    const nodeTabs = [['all', 'All nodes', items.length], ['linux', 'Linux', items.filter((i) => i.node === 'linux').length], ['windows', 'Windows', items.filter((i) => i.node === 'windows').length]]
+      .map(([k, label, n]) => `<button type="button" class="pill-tab ${f.node === k ? 'active' : ''}" data-disc-node="${k}">${label}<span class="n">${n}</span></button>`).join('');
+    const kindTabs = [['all', 'All', base.length], ['service', 'Services', base.filter((i) => i.kind === 'service').length], ['container', 'Containers', base.filter((i) => i.kind === 'container').length], ['image', 'Images', base.filter((i) => i.kind === 'image').length], ['app', 'Apps', base.filter((i) => i.kind === 'app').length]]
+      .map(([k, label, n]) => `<button type="button" class="pill-tab ${f.kind === k ? 'active' : ''}" data-disc-kind="${k}">${label}<span class="n">${n}</span></button>`).join('');
+    v.innerHTML = `
+      <div class="page-head">
+        <div><h1 class="page-title">Discovery &amp; Create</h1><p class="page-sub">Scan what this OS actually has installed — systemd services, Docker containers and images, desktop apps, Windows services and installed programs — then launch any item as a new <b>subsystem</b> or as an <b>instance</b> inside an existing one.</p></div>
+        <div class="page-actions"><button type="button" class="btn btn-secondary" data-disc-action="refresh">${icon('refresh-cw')}Rescan OS</button></div>
+      </div>
+      <div class="stats-grid">
+        ${statCard('search', 'Discovered items', String(sum.total || 0), `<b>${lin.systemd || 0}</b> systemd · <b>${lin.containers || 0}</b> containers · <b>${lin.images || 0}</b> images · <b>${lin.apps || 0}</b> Linux apps`, '#5eead4')}
+        ${statCard('app-window', 'Windows inventory', String((winS.services || 0) + (winS.apps || 0)), `<b>${winS.services || 0}</b> services · <b>${winS.apps || 0}</b> installed apps`, '#60a5fa')}
+        ${statCard('zap', 'Launch-ready', String(sum.launch_ready || 0), 'Docker containers/images with launch defaults', '#a78bfa')}
+        ${statCard('shield-check', 'Already managed', String(sum.managed || 0), 'Discovered items owned by Stratos', '#fbbf24')}
+      </div>
+      ${data.windows_error ? `<div class="notice warn">${icon('triangle-alert')}<div class="grow"><b>Windows discovery incomplete.</b> ${esc(data.windows_error)}</div></div>` : ''}
+      <div class="notice info">${icon('info')}<div class="grow"><b>How launching works:</b> every item can start a <b>new subsystem</b> named after it, or become an <b>instance</b> in a subsystem you already have. Docker containers and images are pre-filled with their image, command, networking and port hints; native systemd services, desktop apps and Windows programs are listed too — type a container image or PowerShell command in the launch dialog to create a managed Stratos copy of them. Items already labeled <code class="mono">stratos.managed=true</code> are marked as managed.</div></div>
+      <section class="card">
+        <div class="toolbar">
+          <div class="toolbar-left"><div class="pill-tabs">${nodeTabs}</div><div class="pill-tabs">${kindTabs}</div></div>
+          <div class="toolbar-right">
+            <input class="input" id="disc-q" value="${esc(f.q || '')}" placeholder="Search services, apps, images…" style="width:230px" spellcheck="false" />
+          </div>
+        </div>
+        <div id="disc-results">${discoveryResultsHTML()}</div>
+      </section>`;
+  }
+
+  function bindDiscoveryHandlers() {
+    const v = view();
+    if (!v) return;
+    v.oninput = (e) => {
+      if (e.target && e.target.id === 'disc-q') {
+        discState().q = e.target.value;
+        state.discoveryLimit = 120;
+        const host = $('#disc-results');
+        if (host) host.innerHTML = discoveryResultsHTML();
+      }
+    };
+    v.onclick = async (e) => {
+      const nodeBtn = e.target.closest('[data-disc-node]');
+      if (nodeBtn) { discState().node = nodeBtn.dataset.discNode || 'all'; state.discoveryLimit = 120; drawDiscovery(); return; }
+      const kindBtn = e.target.closest('[data-disc-kind]');
+      if (kindBtn) { discState().kind = kindBtn.dataset.discKind || 'all'; state.discoveryLimit = 120; drawDiscovery(); return; }
+      const btn = e.target.closest('[data-disc-action]');
+      if (!btn) return;
+      const action = btn.dataset.discAction;
+      if (action === 'refresh') {
+        const ic = btn.querySelector('svg.icon'); if (ic) ic.classList.add('spin');
+        state.discoveryDirty = true;
+        await viewDiscovery(true);
+        const ic2 = btn.querySelector('svg.icon'); if (ic2) ic2.classList.remove('spin');
+        return;
+      }
+      if (action === 'more') {
+        state.discoveryLimit = (state.discoveryLimit || 120) + 120;
+        const host = $('#disc-results');
+        if (host) host.innerHTML = discoveryResultsHTML();
+        return;
+      }
+      if (action === 'instance' || action === 'subsystem') {
+        const item = ((state.discovery || {}).items || []).find((x) => x.id === btn.dataset.id);
+        if (item) await openDiscoveryLaunchModal(item, action);
+      }
+    };
+    v.onchange = null;
+    v.onsubmit = null;
+  }
+
+  async function viewDiscovery(soft = false) {
+    if (state.route !== 'discovery') return;
+    if (!soft) setLoading();
+    const force = !!state.discoveryDirty;
+    state.discoveryDirty = false;
+    try {
+      const data = await api('/discovery' + (force ? '?force=1' : ''));
+      if (state.route !== 'discovery') return;
+      state.discovery = data;
+      drawDiscovery();
+      bindDiscoveryHandlers();
+    } catch (err) {
+      if (soft) { toast(err.message, 'error'); return; }
+      throw err;
+    }
+  }
+
+  async function openDiscoveryLaunchModal(item, mode) {
+    const d = item.defaults || {};
+    const node = (d.node || item.node || 'linux') === 'windows' ? 'windows' : 'linux';
+    const isWin = node === 'windows';
+    let subs = [], vols = [];
+    try {
+      const [a, b] = await Promise.all([api('/subsystems'), api('/volumes')]);
+      subs = a.subsystems || []; vols = b.volumes || [];
+    } catch (err) { toast(err.message, 'error'); return; }
+    if (mode === 'instance' && !subs.length) {
+      toast('No subsystems yet — use the Subsystem button to create one first.', 'info');
+      return;
+    }
+    const km = DISC_KIND_META[item.kind] || { icon: 'box', label: item.kind };
+    const subOptions = subs.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.id)}</option>`).join('');
+    const imageVal = d.image || '';
+    const cmdVal = d.command || '';
+    const modeVal = d.command_mode === 'argv' ? 'argv' : 'shell';
+    const hostNet = !!d.host_network;
+    const pubVal = !!d.publish_service && !hostNet;
+    const portVal = d.port || '';
+    const sizeList = [[0.25, 256, 'Nano · 0.25 vCPU · 256 MB'], [0.5, 512, 'Micro · 0.5 vCPU · 512 MB'], [1, 1024, 'Small · 1 vCPU · 1 GB'], [2, 2048, 'Medium · 2 vCPU · 2 GB']];
+    const cpuDefault = Number(d.cpu) || 0.25;
+    const memDefault = Number(d.memory_mb) || 256;
+    let sizeIdx = 0;
+    sizeList.forEach((sz, idx) => { if (Math.abs(sz[0] - cpuDefault) < Math.abs(sizeList[sizeIdx][0] - cpuDefault) && memDefault >= sz[1] - 1) sizeIdx = idx; });
+    const sizeOptions = sizeList.map((sz, idx) => `<option value="${sz[0]}|${sz[1]}" ${idx === sizeIdx ? 'selected' : ''}>${esc(sz[2])}</option>`).join('');
+    const notes = (item.notes || []).filter(Boolean);
+    const descDefault = `Created by Discovery & Create from ${node} ${item.kind} '${item.display_name || item.name}'.`;
+    const sourceInfo = `<div class="form-inline-note" style="margin-bottom:14px">${icon(km.icon)}<div><b>${esc(item.display_name || item.name)}</b> · ${esc(node === 'windows' ? 'Windows' : 'Linux')} ${esc(item.kind)} via ${esc(item.source)} · ${esc(item.state || 'unknown')}${item.description ? `<br><span class="dim">${esc(item.description)}</span>` : ''}${notes.length ? `<br><span style="color:#d9b56b">${esc(notes.join(' · '))}</span>` : ''}</div></div>`;
+    const targetSection = mode === 'subsystem' ? `
+      <div class="form-section-label">New subsystem</div>
+      <div class="form-grid">
+        <div class="field"><label for="df-subname">Subsystem name <span class="opt">lowercase, hyphens</span></label><input class="input input-mono" id="df-subname" maxlength="30" value="${esc(item.suggested_name || 'app')}" spellcheck="false" /></div>
+        <div class="field"><label for="df-subdesc">Description <span class="opt">optional</span></label><input class="input" id="df-subdesc" maxlength="280" value="${esc(descDefault)}" /></div>
+      </div>
+      <div class="form-grid cols-4">
+        <div class="field"><label for="df-q-vcpu">vCPU quota</label><input class="input input-mono" id="df-q-vcpu" type="number" min="0.25" max="128" step="0.25" value="2" /></div>
+        <div class="field"><label for="df-q-mem">Memory MB</label><input class="input input-mono" id="df-q-mem" type="number" min="128" max="262144" step="128" value="2048" /></div>
+        <div class="field"><label for="df-q-inst">Instances</label><input class="input input-mono" id="df-q-inst" type="number" min="1" max="200" step="1" value="10" /></div>
+        <div class="field"><label for="df-q-vol">Volumes</label><input class="input input-mono" id="df-q-vol" type="number" min="0" max="200" step="1" value="10" /></div>
+      </div>` : `
+      <div class="form-section-label">Target subsystem</div>
+      <div class="form-grid">
+        <div class="field"><label for="df-sub">Subsystem</label><select class="input" id="df-sub">${subOptions}</select></div>
+        <div class="field"><label for="df-vol">Volume <span class="opt">optional</span></label><select class="input" id="df-vol"></select></div>
+      </div>
+      ${!isWin ? `<div class="field" id="df-mount-wrap" style="display:none"><label for="df-mount">Mount path inside container</label><input class="input input-mono" id="df-mount" value="/data" /></div>` : `<div class="hint" id="df-winvol-hint" style="display:none;margin:-6px 0 12px">The Windows process starts in the volume folder and receives its path in <span class="mono">$env:STRATOS_VOLUME_PATH</span>.</div>`}`;
+    const instanceFields = isWin
+      ? `<div class="field"><label for="df-wcmd">PowerShell command</label><textarea class="input input-mono" id="df-wcmd" rows="4" spellcheck="false" placeholder="Write-Output 'hello from Windows'; Start-Sleep -Seconds 3600">${esc(cmdVal)}</textarea><div class="hint">${mode === 'subsystem' ? 'Leave blank to create only the subsystem. ' : ''}Runs as a hidden, supervised Windows process; logs appear under Instances.</div></div>`
+      : `<div class="form-grid">
+          <div class="field"><label for="df-image">Container image ${mode === 'subsystem' ? '<span class="opt">optional — leave blank for subsystem only</span>' : ''}</label><input class="input input-mono" id="df-image" value="${esc(imageVal)}" placeholder="e.g. nginx:alpine" spellcheck="false" /></div>
+          <div class="field"><label for="df-cmdmode">Command mode</label><select class="input" id="df-cmdmode"><option value="shell" ${modeVal === 'shell' ? 'selected' : ''}>shell — sh -c</option><option value="argv" ${modeVal === 'argv' ? 'selected' : ''}>argv — exec arguments</option></select></div>
+        </div>
+        <div class="field"><label for="df-cmd">Command <span class="opt">optional</span></label><input class="input input-mono" id="df-cmd" value="${esc(cmdVal)}" placeholder="e.g. node server.js" spellcheck="false" /></div>
+        <div class="form-grid">
+          <div class="field"><label for="df-port">Container port <span class="opt">needed to publish</span></label><input class="input input-mono" id="df-port" type="number" min="1" max="65535" value="${esc(portVal)}" /></div>
+          <div class="field"><label>Networking</label>
+            <label class="check-row" style="margin:0 0 6px"><input type="checkbox" id="df-hostnet" ${hostNet ? 'checked' : ''} /><span>Use host network <span class="opt">raw TCP/UDP access</span></span></label>
+            <label class="check-row" style="margin:0"><input type="checkbox" id="df-publish" ${pubVal ? 'checked' : ''} ${hostNet ? 'disabled' : ''} /><span>Publish HTTP service through the gateway</span></label>
+          </div>
+        </div>`;
+    const body = `<form id="disc-launch-form" autocomplete="off" novalidate>
+      <div class="form-error" id="df-error">${icon('triangle-alert')}<span></span></div>
+      ${sourceInfo}
+      ${targetSection}
+      <div class="form-section-label">Instance ${mode === 'subsystem' ? '(optional if image / command is blank)' : ''}</div>
+      <div class="form-grid">
+        <div class="field"><label for="df-name">Instance name <span class="opt">lowercase, hyphens</span></label><input class="input input-mono" id="df-name" maxlength="30" value="${esc(item.suggested_name || 'app')}" spellcheck="false" /></div>
+        <div class="field"><label for="df-size">Size</label><select class="input" id="df-size">${sizeOptions}</select></div>
+      </div>
+      ${instanceFields}
+      <div class="field"><label for="df-env">Environment variables <span class="opt">optional · one KEY=value per line</span></label><textarea class="input input-mono" id="df-env" rows="2" spellcheck="false" placeholder="APP_ENV=production"></textarea></div>
+      <div class="modal-foot" style="padding:16px 0 0;margin-top:4px">
+        <button type="button" class="btn btn-secondary" data-close>Cancel</button>
+        <button type="submit" class="btn btn-primary" id="df-submit">${icon(mode === 'subsystem' ? 'layers' : 'play')}${mode === 'subsystem' ? 'Create subsystem' : 'Launch instance'}</button>
+      </div>
+    </form>`;
+
+    openModal({
+      title: mode === 'subsystem' ? `Create subsystem from ${esc(item.display_name || item.name)}` : `Launch ${esc(item.display_name || item.name)} as an instance`,
+      subtitle: mode === 'subsystem' ? 'Creates an isolated subsystem, quotas and API key; if a launchable image/command is present it is started inside it.' : 'Adds this discovered item as a new Stratos instance in an existing subsystem.',
+      body,
+      size: 'wide',
+      onMount(el) {
+        const form = el.querySelector('#disc-launch-form');
+        const errBox = el.querySelector('#df-error');
+        const submit = el.querySelector('#df-submit');
+        const nameInput = el.querySelector('#df-name');
+        const subSel = el.querySelector('#df-sub');
+        const volSel = el.querySelector('#df-vol');
+        const mountWrap = el.querySelector('#df-mount-wrap');
+        const mountInput = el.querySelector('#df-mount');
+        const winVolHint = el.querySelector('#df-winvol-hint');
+        function syncVolumes() {
+          if (!volSel || !subSel) return;
+          const sid = subSel.value;
+          const allowed = isWin ? ['windows', 'shared'] : ['linux', 'shared'];
+          const list = (vols || []).filter((v) => v.subsystem_id === sid && allowed.includes(v.node));
+          const noneLabel = isWin ? 'None — no attached volume' : 'None — ephemeral container filesystem';
+          volSel.innerHTML = `<option value="">${noneLabel}</option>` + list.map((v) => `<option value="${esc(v.id)}">${esc(v.name)} · ${esc(v.id)}${v.driver === 'drive' ? ' · shared drive' : ''}${v.attached_to ? ' · attached to ' + esc(v.attached_to.name) : ''}</option>`).join('');
+          if (mountWrap) mountWrap.style.display = 'none';
+          if (winVolHint) winVolHint.style.display = 'none';
+        }
+        if (volSel && subSel) {
+          syncVolumes();
+          subSel.addEventListener('change', syncVolumes);
+          volSel.addEventListener('change', () => {
+            if (isWin) {
+              if (mountWrap) mountWrap.style.display = 'none';
+              if (winVolHint) winVolHint.style.display = volSel.value ? '' : 'none';
+            } else if (mountWrap) {
+              mountWrap.style.display = volSel.value ? '' : 'none';
+            }
+          });
+        }
+        const hostCb = el.querySelector('#df-hostnet');
+        const pubCb = el.querySelector('#df-publish');
+        if (hostCb && pubCb) {
+          hostCb.addEventListener('change', () => {
+            if (hostCb.checked) pubCb.checked = false;
+            pubCb.disabled = hostCb.checked;
+          });
+        }
+        nameInput.addEventListener('input', () => {
+          const clean = nameInput.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
+          if (clean !== nameInput.value) nameInput.value = clean;
+        });
+        const subNameInput = el.querySelector('#df-subname');
+        if (subNameInput) subNameInput.addEventListener('input', () => {
+          const clean = subNameInput.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
+          if (clean !== subNameInput.value) subNameInput.value = clean;
+        });
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          errBox.classList.remove('show');
+          const re = /^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$/;
+          const name = nameInput.value.trim().toLowerCase();
+          if (mode === 'instance' && !re.test(name)) {
+            showFormError(errBox, 'Instance name must be 2–30 lowercase letters, numbers or hyphens, starting and ending with a letter or number.');
+            return;
+          }
+          if (mode === 'subsystem') {
+            const sn = (el.querySelector('#df-subname').value || '').trim().toLowerCase();
+            if (!re.test(sn)) { showFormError(errBox, 'Subsystem name must be 2–30 lowercase letters, numbers or hyphens, starting and ending with a letter or number.'); return; }
+          }
+          let env;
+          try { env = S.parseEnvText ? S.parseEnvText(el.querySelector('#df-env').value) : {}; }
+          catch (err) { showFormError(errBox, err.message); return; }
+          const [cpuS, memS] = (el.querySelector('#df-size').value || '0.25|256').split('|');
+          const payload = {
+            item_id: item.id, mode, name, node,
+            template: d.template || 'custom',
+            cpu: Number(cpuS), memory_mb: Number(memS), env,
+          };
+          if (isWin) {
+            payload.command = (el.querySelector('#df-wcmd').value || '');
+            if (mode === 'instance' && !payload.command.trim()) { showFormError(errBox, 'Enter the PowerShell command for the Windows process.'); return; }
+            if (mode === 'instance' && volSel && volSel.value) payload.volume_id = volSel.value;
+          } else {
+            payload.image = (el.querySelector('#df-image').value || '').trim();
+            payload.command = (el.querySelector('#df-cmd').value || '').trim();
+            payload.command_mode = el.querySelector('#df-cmdmode').value || 'shell';
+            payload.host_network = !!el.querySelector('#df-hostnet').checked;
+            payload.publish_service = !!el.querySelector('#df-publish').checked;
+            const portRaw = (el.querySelector('#df-port').value || '').trim();
+            if (portRaw) {
+              const p = Number(portRaw);
+              if (!Number.isInteger(p) || p < 1 || p > 65535) { showFormError(errBox, 'Port must be between 1 and 65535.'); return; }
+              payload.port = p;
+            }
+            if (mode === 'instance' && !payload.image) { showFormError(errBox, 'Enter a container image to launch this as a Linux instance.'); return; }
+            if (payload.publish_service && payload.port == null) { showFormError(errBox, 'Enter a container port to publish the service through the gateway.'); return; }
+            if (mode === 'instance' && volSel && volSel.value) {
+              payload.volume_id = volSel.value;
+              payload.mount_path = (mountInput && mountInput.value.trim()) || '/data';
+            }
+          }
+          if (mode === 'instance') {
+            payload.subsystem_id = subSel ? subSel.value : '';
+          } else {
+            payload.subsystem_name = (el.querySelector('#df-subname').value || '').trim().toLowerCase();
+            payload.subsystem_description = (el.querySelector('#df-subdesc').value || '').trim();
+            payload.quota_vcpu = Number(el.querySelector('#df-q-vcpu').value);
+            payload.quota_memory_mb = Number(el.querySelector('#df-q-mem').value);
+            payload.quota_instances = Number(el.querySelector('#df-q-inst').value);
+            payload.quota_volumes = Number(el.querySelector('#df-q-vol').value);
+          }
+          setBtnBusy(submit, true);
+          try {
+            const res = await api('/discovery/launch', { method: 'POST', body: payload });
+            closeModal();
+            state.discoveryDirty = true;
+            if (res.mode === 'subsystem') {
+              toast(`Subsystem "${res.subsystem.name}" created${res.instance ? ' · instance ' + res.instance.name + ' launched' : ''}`, 'success');
+              if (res.api_key) {
+                showApiKeyModal(res.subsystem, res.api_key, { onDone: () => { refreshCurrent(); } });
+              } else {
+                await refreshCurrent();
+              }
+            } else {
+              toast(`Instance "${res.instance.name}" launched`, 'success');
+              await refreshCurrent();
+            }
+          } catch (err) {
+            showFormError(errBox, err.message);
+            setBtnBusy(submit, false);
+          }
+        });
+        setTimeout(() => nameInput.focus(), 40);
+      },
+    });
+  }
+
+  // ---------------------------------------------------------------------------
   // Register routes
   // ---------------------------------------------------------------------------
 
@@ -3990,6 +4433,7 @@
   routes.subsystems = { title: 'Subsystems', view: viewSubsystems };
   routes.instances = { title: 'Instances', view: viewInstances, tick: () => viewInstances(true), interval: 7000 };
   routes.services = { title: 'Services', view: viewServices, tick: () => viewServices(true), interval: 6000 };
+  routes.discovery = { title: 'Discovery & Create', view: viewDiscovery };
   routes.storage = { title: 'Storage', view: viewStorage };
   routes.health = { title: 'Health & alerts', view: viewHealth, tick: () => viewHealth(true), interval: 8000 };
   routes.scheduler = { title: 'Scheduler & backups', view: viewScheduler, tick: () => viewScheduler(true), interval: 10000 };

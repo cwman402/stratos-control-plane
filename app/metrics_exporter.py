@@ -68,6 +68,28 @@ def render_metrics() -> str:
              [({"node": n.get("id")}, _num(n.get("cpu_count"))) for n in nodes if n.get("online")])
     w.metric("stratos_node_services_running", "Running Windows services (Windows node only)", "gauge",
              [({"node": n.get("id")}, _num(n.get("services_running"))) for n in nodes if n.get("id") == "windows" and n.get("online")])
+    fs_total, fs_used, fs_free, fs_pct = [], [], [], []
+    for n in nodes:
+        if not n.get("online"):
+            continue
+        for d in n.get("disks") or []:
+            labels = {
+                "node": n.get("id") or "",
+                "disk": d.get("name") or d.get("mount") or "",
+                "mount": d.get("mount") or "",
+                "fs": d.get("fs") or "",
+            }
+            total = _num(d.get("total_gb")) * 1024 ** 3
+            used = _num(d.get("used_gb")) * 1024 ** 3
+            free = _num(d.get("free_gb")) * 1024 ** 3
+            fs_total.append((labels, int(total)))
+            fs_used.append((labels, int(used)))
+            fs_free.append((labels, int(free)))
+            fs_pct.append((labels, _num(d.get("pct"))))
+    w.metric("stratos_node_filesystem_total_bytes", "Filesystem total capacity in bytes", "gauge", fs_total)
+    w.metric("stratos_node_filesystem_used_bytes", "Filesystem used bytes", "gauge", fs_used)
+    w.metric("stratos_node_filesystem_free_bytes", "Filesystem free bytes", "gauge", fs_free)
+    w.metric("stratos_node_filesystem_used_percent", "Filesystem used percentage", "gauge", fs_pct)
 
     # ---- subsystems / quotas --------------------------------------------
     subs = db.q("SELECT * FROM subsystems")

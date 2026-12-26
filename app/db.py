@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS volumes (
     driver TEXT NOT NULL DEFAULT 'local',
     docker_name TEXT,
     mountpoint TEXT,
+    windows_path TEXT,
     created_at TEXT NOT NULL,
     UNIQUE (subsystem_id, name)
 );
@@ -78,8 +79,11 @@ CREATE TABLE IF NOT EXISTS instances (
     container_port INTEGER,
     container_id TEXT,
     pid INTEGER,
+    host_network INTEGER NOT NULL DEFAULT 0,
+    command_mode TEXT NOT NULL DEFAULT 'shell',
     status TEXT NOT NULL DEFAULT 'provisioning',
     status_detail TEXT,
+    desired_state TEXT NOT NULL DEFAULT 'running',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     UNIQUE (subsystem_id, name)
@@ -429,6 +433,14 @@ def init_db() -> None:
         conn.executescript(SCHEMA)
         # Lightweight in-place migrations for databases created by earlier versions.
         ensure_column(conn, "instances", "secret_ids_json", "TEXT NOT NULL DEFAULT '[]'")
+        ensure_column(conn, "instances", "host_network", "INTEGER NOT NULL DEFAULT 0")
+        ensure_column(conn, "instances", "command_mode", "TEXT NOT NULL DEFAULT 'shell'")
+        inst_cols = {r["name"] for r in conn.execute("PRAGMA table_info(instances)").fetchall()}
+        if "desired_state" not in inst_cols:
+            conn.execute("ALTER TABLE instances ADD COLUMN desired_state TEXT NOT NULL DEFAULT 'running'")
+            # Preserve the intent that existed at migration time: running instances recover, stopped ones stay stopped.
+            conn.execute("UPDATE instances SET desired_state = CASE WHEN status = 'running' THEN 'running' ELSE 'stopped' END")
+        ensure_column(conn, "volumes", "windows_path", "TEXT")
         ensure_column(conn, "deployments", "rollback_of", "TEXT")
         ensure_column(conn, "backups", "note", "TEXT NOT NULL DEFAULT ''")
         row = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()

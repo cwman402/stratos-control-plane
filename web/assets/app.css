@@ -356,6 +356,7 @@ svg.icon { width: 18px; height: 18px; flex: none; display: inline-block; vertica
 .os-chip svg.icon { width: 13.5px; height: 13.5px; }
 .os-chip.linux { color: #fcd34d; background: rgba(251, 191, 36, 0.09); border-color: rgba(251, 191, 36, 0.2); }
 .os-chip.windows { color: #93c5fd; background: rgba(96, 165, 250, 0.1); border-color: rgba(96, 165, 250, 0.22); }
+.os-chip.shared { color: #5eead4; background: rgba(45, 212, 191, 0.1); border-color: rgba(45, 212, 191, 0.22); }
 .os-chip.sm { height: 21px; font-size: 11px; padding: 0 7px; }
 .os-chip.sm svg.icon { width: 12px; height: 12px; }
 
@@ -365,6 +366,7 @@ svg.icon { width: 18px; height: 18px; flex: none; display: inline-block; vertica
 }
 .os-ico.linux { color: #fcd34d; background: rgba(251, 191, 36, 0.09); border-color: rgba(251, 191, 36, 0.18); }
 .os-ico.windows { color: #93c5fd; background: rgba(96, 165, 250, 0.1); border-color: rgba(96, 165, 250, 0.2); }
+.os-ico.shared { color: #5eead4; background: rgba(45, 212, 191, 0.1); border-color: rgba(45, 212, 191, 0.2); }
 .os-ico svg.icon { width: 19px; height: 19px; }
 .os-ico.sm { width: 32px; height: 32px; border-radius: 9px; }
 .os-ico.sm svg.icon { width: 16px; height: 16px; }
@@ -512,6 +514,8 @@ table.data th.actions { text-align: right; }
 .cell-main { font-weight: 560; color: var(--text); line-height: 1.35; }
 .cell-sub { font-size: 11.8px; color: var(--text-3); margin-top: 2px; line-height: 1.35; }
 .cell-entity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.cell-ico { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 7px; background: rgba(255,255,255,.035); color: var(--text-2); flex: none; }
+.cell-ico svg.icon { width: 14px; height: 14px; }
 .cell-stack { min-width: 0; }
 .cell-actions { display: inline-flex; align-items: center; gap: 2px; justify-content: flex-end; }
 .actions-sep { width: 1px; height: 16px; background: var(--border); margin: 0 3px; display: inline-block; vertical-align: middle; }

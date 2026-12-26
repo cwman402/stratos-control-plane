@@ -176,6 +176,52 @@ def metrics(force: bool = False) -> dict:
     return _cached("metrics", 3.0, lambda: ps_json(METRICS_SCRIPT, timeout=25), force=force)
 
 
+DRIVES_SCRIPT = r"""
+$drives = @(Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DeviceID -match '^[A-Za-z]:$' -and $_.Size -gt 0 } | ForEach-Object {
+  $total = [double]$_.Size
+  $free = [double]$_.FreeSpace
+  $pct = 0; if ($total -gt 0) { $pct = [math]::Round((($total - $free) / $total) * 100, 1) }
+  @{ letter = ([string]$_.DeviceID).TrimEnd(':'); name = [string]$_.DeviceID; mount = [string]$_.DeviceID + '\'; label = [string]$_.VolumeName; fs = [string]$_.FileSystem;
+     drive_type = if ($null -ne $_.DriveType) { [int]$_.DriveType } else { 0 };
+     total_gb = [math]::Round($total / 1GB, 1); used_gb = [math]::Round(($total - $free) / 1GB, 1); free_gb = [math]::Round($free / 1GB, 1); pct = $pct }
+})
+ConvertTo-Json -InputObject @($drives) -Depth 3 -Compress
+"""
+
+
+def windows_drives(force: bool = False) -> list[dict]:
+    """List mounted Windows drive letters (including WinFsp/rclone virtual drives such as T:)."""
+    data = _cached("drives", 8.0, lambda: ps_json(DRIVES_SCRIPT, timeout=25), force=force)
+    return _as_list(data)
+
+
+def drive_available(letter: str) -> bool:
+    clean = str(letter or "").strip().rstrip(":\\/").upper()
+    if not re.match(r"^[A-Z]$", clean):
+        raise ValueError("Drive letter must be a single letter A-Z")
+    proc = run_ps(
+        f"if (Test-Path -LiteralPath {ps_quote(clean + ':\\')}) {{ Write-Output 'true' }} else {{ Write-Output 'false' }}",
+        timeout=10, strict=False,
+    )
+    return (proc.stdout or "").strip().lower() == "true"
+
+
+def path_exists(path: str) -> bool:
+    proc = run_ps(
+        f"if (Test-Path -LiteralPath {ps_quote(path)}) {{ Write-Output 'true' }} else {{ Write-Output 'false' }}",
+        timeout=10, strict=False,
+    )
+    return (proc.stdout or "").strip().lower() == "true"
+
+
+def create_dir_at(path: str) -> str:
+    ps_json(
+        f"New-Item -ItemType Directory -Force -Path {ps_quote(path)} | Out-Null; @{{ path = {ps_quote(path)} }} | ConvertTo-Json -Compress",
+        timeout=20,
+    )
+    return path
+
+
 def user_home() -> str:
     global _home_cache
     if _home_cache:
@@ -290,6 +336,7 @@ def instance_paths(instance_id: str) -> dict[str, str]:
     d = _instance_dir(instance_id)
     return {
         "dir": d, "script": d + r"\start.ps1", "bootstrap": d + r"\bootstrap.ps1",
+        "launcher": d + r"\run_hidden.vbs",
         "result": d + r"\result.json", "stdout": d + r"\stdout.log", "stderr": d + r"\stderr.log",
     }
 
@@ -333,7 +380,8 @@ try {{
 """
 
 
-def build_start_script(instance_id: str, name: str, subsystem_id: str, template: str, command: str, port: int | None, env: dict[str, str] | None) -> str:
+def build_start_script(instance_id: str, name: str, subsystem_id: str, template: str, command: str, port: int | None, env: dict[str, str] | None,
+                       workdir: str | None = None) -> str:
     if template == "echo":
         body = _echo_script(name, subsystem_id, int(port or 0))
     else:
@@ -345,6 +393,8 @@ def build_start_script(instance_id: str, name: str, subsystem_id: str, template:
         if not ENV_KEY_RE.match(k):
             raise ValueError(f"Invalid environment variable name: {k}")
         env_lines.append(f"$env:{k} = {ps_quote(str(v))}")
+    if workdir:
+        env_lines.append(f"Set-Location -LiteralPath {ps_quote(workdir)}")
     header = "\n".join(env_lines)
     return (header + "\n" if header else "") + body.rstrip() + "\n"
 
@@ -378,6 +428,15 @@ Move-Item -LiteralPath $tmp -Destination $result -Force
 """
 
 
+HIDDEN_LAUNCHER_VBS = r'''Option Explicit
+Dim shell, ps1, cmd
+Set shell = CreateObject("WScript.Shell")
+ps1 = WScript.Arguments(0)
+cmd = "powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File """ & ps1 & """"
+WScript.Quit shell.Run(cmd, 0, True)
+'''
+
+
 def _write_instance_files(paths: dict[str, str], files: dict[str, str]) -> None:
     """Write small text files into an instance directory with one PowerShell call."""
     lines = [f"New-Item -ItemType Directory -Force -Path {ps_quote(paths['dir'])} | Out-Null"]
@@ -395,7 +454,9 @@ def _wmi_start_and_wait(paths: dict[str, str]) -> dict:
     block subprocess completion. The supervisor itself exits after spawning the
     real instance process and writing result.json.
     """
-    cmdline = 'powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + paths["bootstrap"] + '"'
+    # Launch through wscript.exe (a GUI-subsystem binary) with the PowerShell
+    # child hidden, so WMI process creation never flashes a console window.
+    cmdline = r'C:\Windows\System32\wscript.exe //B //Nologo "' + paths["launcher"] + r'" "' + paths["bootstrap"] + '"'
     start_script = f"""
 Remove-Item -LiteralPath {ps_quote(paths['result'])}, {ps_quote(paths['dir'] + r'\result.tmp')} -Force -ErrorAction SilentlyContinue
 $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = {ps_quote(cmdline)}; CurrentDirectory = {ps_quote(paths['dir'])} }}
@@ -425,10 +486,11 @@ Start-Sleep -Milliseconds 80
     return data
 
 
-def launch_process(instance_id: str, name: str, subsystem_id: str, template: str, command: str, port: int | None, env: dict[str, str] | None = None) -> int:
+def launch_process(instance_id: str, name: str, subsystem_id: str, template: str, command: str, port: int | None, env: dict[str, str] | None = None,
+                   workdir: str | None = None) -> int:
     paths = instance_paths(instance_id)
-    script = build_start_script(instance_id, name, subsystem_id, template, command, port, env)
-    _write_instance_files(paths, {"script": script, "bootstrap": BOOTSTRAP_PS1})
+    script = build_start_script(instance_id, name, subsystem_id, template, command, port, env, workdir=workdir)
+    _write_instance_files(paths, {"script": script, "bootstrap": BOOTSTRAP_PS1, "launcher": HIDDEN_LAUNCHER_VBS})
     result = _wmi_start_and_wait(paths)
     if not result.get("ok"):
         err = _clean_ps_error(str(result.get("error", ""))) or "Windows process exited immediately"
@@ -455,7 +517,7 @@ def running_pids(pids: list[int]) -> set[int]:
 def start_script_process(instance_id: str) -> int:
     """Start an existing instance's start.ps1 (used for start/restart)."""
     paths = instance_paths(instance_id)
-    _write_instance_files(paths, {"bootstrap": BOOTSTRAP_PS1})
+    _write_instance_files(paths, {"bootstrap": BOOTSTRAP_PS1, "launcher": HIDDEN_LAUNCHER_VBS})
     result = _wmi_start_and_wait(paths)
     if not result.get("ok"):
         err = _clean_ps_error(str(result.get("error", "")))

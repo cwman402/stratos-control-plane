@@ -7,6 +7,7 @@ import json
 import os
 import pty
 import re
+import shutil
 import signal
 import struct
 import termios
@@ -14,7 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from . import auth, config, root_helper, windows_node as win
+from . import auth, config, db, root_helper, windows_node as win
 
 router = APIRouter()
 
@@ -48,13 +49,14 @@ async def terminal_ws(ws: WebSocket) -> None:
         return
     node = (ws.query_params.get("node") or "linux").lower()
     root = (ws.query_params.get("root") or "0").lower() in ("1", "true", "yes")
+    instance = (ws.query_params.get("instance") or "").strip()
     cols = _clamp(ws.query_params.get("cols"), 20, 400, 120)
     rows = _clamp(ws.query_params.get("rows"), 5, 200, 36)
     try:
         if node == "windows":
             await _windows_terminal(ws, cols, rows)
         elif node == "linux":
-            await _linux_terminal(ws, cols, rows, root)
+            await _linux_terminal(ws, cols, rows, root, instance)
         else:
             await _send(ws, {"type": "error", "message": "Unknown node"})
             await ws.close()
@@ -72,9 +74,26 @@ async def terminal_ws(ws: WebSocket) -> None:
 # Linux PTY terminal
 # ---------------------------------------------------------------------------
 
-async def _linux_terminal(ws: WebSocket, cols: int, rows: int, root: bool) -> None:
+async def _linux_terminal(ws: WebSocket, cols: int, rows: int, root: bool, instance_id: str = "") -> None:
     loop = asyncio.get_running_loop()
-    if root:
+    instance_row = None
+    if instance_id and not root:
+        instance_row = db.q1("SELECT id, name, node, container_id, status FROM instances WHERE id = ?", (instance_id,))
+        if not instance_row:
+            await _send(ws, {"type": "error", "message": "Instance not found"})
+            await ws.close()
+            return
+        if instance_row["node"] != "linux" or not instance_row["container_id"]:
+            await _send(ws, {"type": "error", "message": "This instance has no container shell"})
+            await ws.close()
+            return
+        if instance_row["status"] != "running":
+            await _send(ws, {"type": "output", "data": f"Instance '{instance_row['name']}' is not running. Start it first, then open the terminal again.\r\n"})
+            await _send(ws, {"type": "exit", "code": 1})
+            return
+        docker_bin = shutil.which("docker") or "docker"
+        argv = [docker_bin, "exec", "-it", str(instance_row["container_id"]), "sh"]
+    elif root:
         if not root_helper.available():
             await _send(ws, {"type": "output", "data": "Root shell is unavailable: docker was not found.\r\n"})
             await _send(ws, {"type": "exit", "code": 127})
@@ -91,7 +110,7 @@ async def _linux_terminal(ws: WebSocket, cols: int, rows: int, root: bool) -> No
 
     pid, fd = pty.fork()
     if pid == 0:
-        # Child: become the shell (or the docker client for a root shell).
+        # Child: become the shell (or the docker client for a root shell / container shell).
         try:
             os.execvpe(argv[0], argv, env)
         except Exception:
@@ -122,6 +141,8 @@ async def _linux_terminal(ws: WebSocket, cols: int, rows: int, root: bool) -> No
 
     loop.add_reader(fd, on_readable)
 
+    if instance_row is not None:
+        await _send(ws, {"type": "output", "data": f"\x1b[38;2;94;234;212m[Stratos]\x1b[0m Shell inside container '{instance_row['name']}' ({instance_row['id']}). Type exit to close.\r\n"})
     if root:
         await _send(ws, {"type": "output", "data": "\x1b[38;2;251;191;36m[Stratos]\x1b[0m Root shell on the Linux host via privileged helper. This shell has unrestricted access.\r\n"})
 

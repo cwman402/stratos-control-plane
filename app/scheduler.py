@@ -189,6 +189,8 @@ def _backup_row(backup_id: str):
 
 def create_backup_for_volume(vol: Any, job_run_id: str | None = None, note: str = "") -> dict:
     """Archive one volume. ``vol`` is a volumes row (with docker_name/mountpoint/node/name/id)."""
+    if vol["driver"] == "drive":
+        raise SchedulerError("Shared drive volumes are not archived by Stratos backups. Copy data directly from the drive instead.", 400)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     bid = _backup_id()
@@ -469,6 +471,9 @@ def _execute_job(job: Any, run_id: str) -> str:
             return "No volumes exist — nothing to back up."
         lines, errors = [], []
         for v in vols:
+            if v["driver"] == "drive":
+                lines.append(f"SKIP {v['name']} ({v['id']}): shared drive volume (not archived by Stratos)")
+                continue
             try:
                 b = create_backup_for_volume(v, run_id, f"scheduled job {job['name']}")
                 lines.append(f"OK   {v['name']} ({v['id']}) -> {b['id']} · {b['size_bytes']} bytes")

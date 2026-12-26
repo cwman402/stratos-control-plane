@@ -16,9 +16,12 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
+import posixpath
 import random
 import re
 import secrets
+import shlex
 import socket
 import subprocess
 import threading
@@ -219,6 +222,75 @@ def _validate_mount_path(path: str) -> str:
     if ":" in p or any(ord(ch) < 32 for ch in p):
         raise CloudError("mount_path cannot contain ':' or control characters", 422)
     return p
+
+
+def normalize_drive_letter(value: Any) -> str:
+    s = str(value or "T").strip().rstrip(":\\/").upper()
+    if not re.match(r"^[A-Z]$", s):
+        raise CloudError("Drive must be a single Windows drive letter (for example T)", 422)
+    return s
+
+
+def drive_linux_mountpoint(letter: str) -> str:
+    return f"/mnt/{letter.lower()}"
+
+
+def ensure_drive_mount_ex(letter: str) -> tuple[str, bool]:
+    """Make a Windows drive letter available inside WSL at /mnt/<letter> via drvfs.
+
+    Returns (mountpoint, remounted) where remounted is True when the drvfs mount
+    was created or recreated by this call (callers must then rebind containers).
+    """
+    letter = normalize_drive_letter(letter)
+    try:
+        present = win.drive_available(letter)
+    except ValueError as exc:
+        raise CloudError(str(exc), 422) from exc
+    except Exception as exc:
+        raise CloudError(f"Could not check Windows drive {letter}: on the Windows host: {exc}", 503) from exc
+    if not present:
+        raise CloudError(f"Windows drive {letter}: is not mounted on the Windows host", 422)
+    target = drive_linux_mountpoint(letter)
+    if not root_helper.available():
+        raise CloudError("The privileged Linux root helper is unavailable; cannot mount Windows drives into Linux", 503)
+    uid, gid = os.getuid(), os.getgid()
+    script = (
+        f"target={shlex.quote(target)}; letter={shlex.quote(letter)}; "
+        'mkdir -p "$target"; '
+        'ok=0; '
+        'if mountpoint -q "$target" && timeout 5 ls "$target" >/dev/null 2>&1; then ok=1; fi; '
+        'if [ "$ok" = "1" ]; then echo ok; exit 0; fi; '
+        'if mountpoint -q "$target"; then umount -l "$target" 2>/dev/null || true; fi; '
+        f'mount -t drvfs "$letter:" "$target" -o uid={int(uid)},gid={int(gid)},noatime || exit 1; '
+        'timeout 5 ls "$target" >/dev/null 2>&1 || exit 1; '
+        'echo remounted'
+    )
+    try:
+        proc = root_helper.run_root_script(script, timeout=35)
+    except Exception as exc:
+        raise CloudError(f"Could not mount Windows drive {letter}: into WSL at {target}: {exc}", 503) from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise CloudError(f"Windows drive {letter}: is mounted on Windows but could not be accessed in WSL at {target}: {detail[:300]}", 503)
+    return target, "remounted" in (proc.stdout or "")
+
+
+def ensure_drive_mount(letter: str) -> str:
+    return ensure_drive_mount_ex(letter)[0]
+
+
+def _validate_drive_subpath(value: str) -> str:
+    """Optional relative folder on the drive where per-subsystem volumes are created."""
+    raw = str(value or "Stratos").strip().strip("\\/")
+    if not raw or len(raw) > 120:
+        raise CloudError("Drive base folder must be 1-120 characters", 422)
+    parts = re.split(r"[\\/]+", raw)
+    clean: list[str] = []
+    for part in parts:
+        if not part or part in (".", "..") or not re.match(r"^[A-Za-z0-9._ -]{1,64}$", part):
+            raise CloudError("Drive base folder contains an invalid path segment", 422)
+        clean.append(part)
+    return "\\".join(clean)
 
 
 def _api_key_for(sub_id: str) -> str:
@@ -491,7 +563,10 @@ def _volume_dict(row: Any) -> dict:
     return {
         "id": row["id"], "subsystem_id": row["subsystem_id"], "subsystem_name": row["subsystem_name"],
         "name": row["name"], "node": row["node"], "driver": row["driver"], "docker_name": row["docker_name"],
-        "mountpoint": row["mountpoint"], "attached_to": attached, "created_at": row["created_at"],
+        "mountpoint": row["mountpoint"],
+        "windows_path": row["windows_path"] if "windows_path" in row.keys() else None,
+        "shared": row["driver"] == "drive",
+        "attached_to": attached, "created_at": row["created_at"],
     }
 
 
@@ -517,8 +592,8 @@ def create_volume(data: dict, actor: str = "admin") -> dict:
     sid = str(data.get("subsystem_id") or "")
     name = validate_name(data.get("name"), "Volume name")
     node = str(data.get("node") or "linux").lower()
-    if node not in ("linux", "windows"):
-        raise CloudError("node must be 'linux' or 'windows'", 422)
+    if node not in ("linux", "windows", "shared"):
+        raise CloudError("node must be 'linux', 'windows' or 'shared'", 422)
     vid = ""
     try:
         with _state_lock:
@@ -530,6 +605,7 @@ def create_volume(data: dict, actor: str = "admin") -> dict:
                 raise CloudError(f"Volume quota reached ({sub['quota_volumes']}). Increase the subsystem quota to add more.", 409)
             vid = _vid("vol")
             docker_name = None
+            windows_path = None
             if node == "linux":
                 docker_name = f"stratos-{sid}-{name}"
                 _docker_check(
@@ -539,20 +615,36 @@ def create_volume(data: dict, actor: str = "admin") -> dict:
                 )
                 mountpoint = _docker_check(["volume", "inspect", "--format", "{{.Mountpoint}}", docker_name], action="Volume inspection")
                 driver = "local"
+            elif node == "shared":
+                letter = normalize_drive_letter(data.get("drive") or data.get("drive_letter") or "T")
+                base = _validate_drive_subpath(str(data.get("base_path") or data.get("base") or "Stratos"))
+                linux_root = ensure_drive_mount(letter)
+                windows_path = f"{letter}:\\{base}\\{sid}\\{name}"
+                mountpoint = posixpath.join(linux_root, *base.replace("\\", "/").split("/"), sid, name)
+                try:
+                    win.create_dir_at(windows_path)
+                except Exception as exc:
+                    raise CloudError(f"Could not create folder {windows_path} on Windows drive {letter}: {exc}", 502) from exc
+                try:
+                    os.makedirs(mountpoint, exist_ok=True)
+                except Exception:
+                    pass
+                driver = "drive"
             else:
                 mountpoint = win.create_volume_dir(vid)
+                windows_path = mountpoint
                 driver = "directory"
             try:
                 with db.tx() as conn:
                     conn.execute(
-                        """INSERT INTO volumes (id, subsystem_id, name, node, driver, docker_name, mountpoint, created_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                        (vid, sid, name, node, driver, docker_name, mountpoint, db.utcnow()),
+                        """INSERT INTO volumes (id, subsystem_id, name, node, driver, docker_name, mountpoint, windows_path, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (vid, sid, name, node, driver, docker_name, mountpoint, windows_path, db.utcnow()),
                     )
             except Exception:
                 if node == "linux" and docker_name:
                     docker(["volume", "rm", "-f", docker_name], timeout=20)
-                else:
+                elif node == "windows":
                     try:
                         win.remove_volume_dir(vid)
                     except Exception:
@@ -570,7 +662,10 @@ def _delete_volume_unlocked(vid: str, actor: str, quiet: bool = False) -> dict:
     used = db.q1("SELECT id, name FROM instances WHERE volume_id = ? LIMIT 1", (vid,))
     if used:
         raise CloudError(f"Volume is attached to instance '{used['name']}'. Delete that instance first.", 409)
-    if row["node"] == "linux" and row["docker_name"]:
+    if row["driver"] == "drive":
+        # External/shared drive volumes: only remove the Stratos registration; data on the drive is never deleted.
+        pass
+    elif row["node"] == "linux" and row["docker_name"]:
         try:
             proc = docker(["volume", "rm", row["docker_name"]], timeout=25)
             if proc.returncode != 0 and "no such volume" not in (proc.stderr or "").lower():
@@ -585,7 +680,8 @@ def _delete_volume_unlocked(vid: str, actor: str, quiet: bool = False) -> dict:
     with db.tx() as conn:
         conn.execute("DELETE FROM volumes WHERE id = ?", (vid,))
     if not quiet:
-        audit.log_event("volume.delete", f"{row['name']} ({vid})", "ok", "Volume deleted", row["subsystem_id"], actor)
+        detail = "Registration removed; data kept on drive" if row["driver"] == "drive" else "Volume deleted"
+        audit.log_event("volume.delete", f"{row['name']} ({vid})", "ok", detail, row["subsystem_id"], actor)
     return {"ok": True, "id": vid}
 
 
@@ -739,11 +835,14 @@ def _instance_dict(row: Any) -> dict:
         secret_ids = []
     return {
         "id": row["id"], "subsystem_id": row["subsystem_id"], "subsystem_name": row["subsystem_name"],
+        "host_network": bool(row["host_network"]) if "host_network" in row.keys() else False,
+        "command_mode": (row["command_mode"] if "command_mode" in row.keys() else "shell") or "shell",
         "name": row["name"], "node": row["node"], "kind": row["kind"], "image": row["image"],
         "command": row["command"], "template": row["template"], "cpu": float(row["cpu"]),
         "memory_mb": int(row["memory_mb"]), "env": env, "secret_ids": secret_ids, "volume_id": row["volume_id"],
         "mount_path": row["mount_path"], "host_port": row["host_port"], "container_port": row["container_port"],
         "status": row["status"], "status_detail": row["status_detail"],
+        "desired_state": (row["desired_state"] if "desired_state" in row.keys() else ("running" if row["status"] == "running" else "stopped")) or "running",
         "service_id": row["service_id"] if "service_id" in row.keys() else None,
         "service_slug": row["service_slug"] if "service_slug" in row.keys() else None,
         "created_at": row["created_at"], "updated_at": row["updated_at"],
@@ -886,8 +985,16 @@ def launch_instance(data: dict, actor: str = "admin") -> dict:
                 if not (1 <= port <= 65535):
                     raise CloudError("port must be between 1 and 65535", 422)
 
+            host_network = bool(data.get("host_network", False))
+            if host_network and node != "linux":
+                raise CloudError("host_network is only supported for Linux containers", 422)
+            command_mode = str(data.get("command_mode") or "shell").lower()
+            if command_mode not in ("shell", "argv"):
+                raise CloudError("command_mode must be 'shell' or 'argv'", 422)
+
             if node == "linux":
-                result = _launch_linux(data, sub, name, cpu, memory_mb, env, publish, port, actor, secret_ids, stored_env)
+                result = _launch_linux(data, sub, name, cpu, memory_mb, env, publish, port, actor, secret_ids, stored_env,
+                                       host_network=host_network, command_mode=command_mode)
             else:
                 result = _launch_windows(data, sub, name, cpu, memory_mb, env, publish, port, actor, secret_ids, stored_env)
         return result
@@ -898,7 +1005,8 @@ def launch_instance(data: dict, actor: str = "admin") -> dict:
 
 def _launch_linux(data: dict, sub: Any, name: str, cpu: float, memory_mb: int, env: dict[str, str],
                   publish: bool, port: int | None, actor: str, secret_ids: list[str] | None = None,
-                  stored_env: dict[str, str] | None = None) -> dict:
+                  stored_env: dict[str, str] | None = None, host_network: bool = False,
+                  command_mode: str = "shell") -> dict:
     secret_ids = secret_ids or []
     if stored_env is None:
         stored_env = env
@@ -910,18 +1018,37 @@ def _launch_linux(data: dict, sub: Any, name: str, cpu: float, memory_mb: int, e
     if len(command) > 4000:
         raise CloudError("command is too long", 422)
     template = str(data.get("template") or "custom")[:40]
+    host_network = bool(host_network)
+    command_mode = "argv" if command_mode == "argv" else "shell"
+    argv: list[str] = []
+    if command and command_mode == "argv":
+        try:
+            argv = shlex.split(command)
+        except ValueError as exc:
+            raise CloudError(f"command could not be parsed as argv: {exc}", 422) from exc
+        if not argv:
+            raise CloudError("command is empty", 422)
 
     # Volume validation
     volume = None
     mount_path = None
+    volume_source = None
     if data.get("volume_id"):
         volume = db.q1("SELECT * FROM volumes WHERE id = ?", (str(data["volume_id"]),))
         if not volume:
             raise CloudError("Volume not found", 404)
         if volume["subsystem_id"] != sid:
             raise CloudError("Volume belongs to a different subsystem", 400)
-        if volume["node"] != "linux":
-            raise CloudError("Only Linux volumes can be attached to Linux containers", 400)
+        if volume["driver"] == "drive":
+            letter = normalize_drive_letter(str(volume["windows_path"] or "T")[:1])
+            ensure_drive_mount(letter)
+            volume_source = str(volume["mountpoint"] or "")
+            if not volume_source or not os.path.isdir(volume_source):
+                raise CloudError(f"Shared drive volume path is not available inside WSL: {volume_source}", 503)
+        elif volume["node"] != "linux":
+            raise CloudError("Only Linux or shared-drive volumes can be attached to Linux containers", 400)
+        else:
+            volume_source = f"{volume['docker_name']}"
         mount_path = _validate_mount_path(str(data.get("mount_path") or "/data"))
 
     with _state_lock:
@@ -938,26 +1065,32 @@ def _launch_linux(data: dict, sub: Any, name: str, cpu: float, memory_mb: int, e
 
         iid = _vid("i")
         container_name = f"stratos-{sid}-{iid}"
-        host_port = _allocate_linux_port() if port is not None else None
+        if host_network:
+            host_port = port if (publish and port is not None) else None
+        else:
+            host_port = _allocate_linux_port() if port is not None else None
         args = [
             "run", "-d", "--name", container_name,
             "--label", config.LABEL_MANAGED,
             "--label", f"{config.LABEL_SUBSYSTEM}={sid}",
             "--label", f"{config.LABEL_INSTANCE}={iid}",
             "--label", f"stratos.name={name}",
-            "--network", f"stratos-{sid}",
+            "--network", "host" if host_network else f"stratos-{sid}",
             "--cpus", f"{cpu:g}", "--memory", f"{memory_mb}m",
-            "--restart", "no",
+            "--restart", "unless-stopped",
         ]
-        if host_port is not None and port is not None:
+        if host_port is not None and port is not None and not host_network:
             args += ["-p", f"127.0.0.1:{host_port}:{port}"]
         for k, v in env.items():
             args += ["-e", f"{k}={v}"]
         if volume:
-            args += ["-v", f"{volume['docker_name']}:{mount_path}"]
+            args += ["-v", f"{volume_source}:{mount_path}"]
         args.append(image)
         if command:
-            args += ["sh", "-c", command]
+            if command_mode == "argv":
+                args += argv
+            else:
+                args += ["sh", "-c", command]
 
         try:
             container_id = _docker_check(args, timeout=300, action="Container launch")
@@ -981,10 +1114,12 @@ def _launch_linux(data: dict, sub: Any, name: str, cpu: float, memory_mb: int, e
             with db.tx() as conn:
                 conn.execute(
                     """INSERT INTO instances (id, subsystem_id, name, node, kind, image, command, template, cpu, memory_mb, env_json,
-                           secret_ids_json, volume_id, mount_path, host_port, container_port, container_id, pid, status, status_detail, created_at, updated_at)
-                       VALUES (?, ?, ?, 'linux', 'container', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'running', NULL, ?, ?)""",
+                           secret_ids_json, volume_id, mount_path, host_port, container_port, container_id, pid, status, status_detail,
+                           host_network, command_mode, created_at, updated_at)
+                       VALUES (?, ?, ?, 'linux', 'container', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'running', NULL, ?, ?, ?, ?)""",
                     (iid, sid, name, image, command, template, cpu, memory_mb, json.dumps(stored_env), json.dumps(secret_ids),
-                     volume["id"] if volume else None, mount_path, host_port, port, container_id, now, now),
+                     volume["id"] if volume else None, mount_path, host_port, port, container_id,
+                     1 if host_network else 0, command_mode, now, now),
                 )
                 svc_id = None
                 if publish:
@@ -997,7 +1132,7 @@ def _launch_linux(data: dict, sub: Any, name: str, cpu: float, memory_mb: int, e
                 pass
             raise
 
-    detail = f"{image}" + (f" · :{host_port}→{port}" if host_port else "")
+    detail = f"{image}" + (" · host network" if host_network else (f" · :{host_port}→{port}" if host_port else ""))
     audit.log_event("instance.launch", f"{name} ({iid})", "ok", f"Linux container · {detail}", sid, actor)
     if svc_id:
         audit.log_event("service.register", f"{name} ({svc_id})", "ok", f"→ {name} on linux:{host_port}", sid, actor)
@@ -1021,6 +1156,37 @@ def _launch_windows(data: dict, sub: Any, name: str, cpu: float, memory_mb: int,
     if template == "custom" and not command:
         raise CloudError("A PowerShell command is required for a custom Windows instance", 422)
 
+    # Optional volume attachment (Windows directory or shared drive volume)
+    volume = None
+    volume_path = None
+    if data.get("volume_id"):
+        volume = db.q1("SELECT * FROM volumes WHERE id = ?", (str(data["volume_id"]),))
+        if not volume:
+            raise CloudError("Volume not found", 404)
+        if volume["subsystem_id"] != sid:
+            raise CloudError("Volume belongs to a different subsystem", 400)
+        if volume["node"] == "linux":
+            raise CloudError("Linux volumes cannot be attached to Windows processes", 400)
+        if volume["driver"] == "drive":
+            letter = normalize_drive_letter(str(volume["windows_path"] or "T")[:1])
+            try:
+                present = win.drive_available(letter)
+            except Exception as exc:
+                raise CloudError(f"Could not check Windows drive {letter}: {exc}", 503) from exc
+            if not present:
+                raise CloudError(f"Windows drive {letter}: is not mounted on the Windows host", 422)
+            volume_path = str(volume["windows_path"] or "")
+        else:
+            volume_path = str(volume["mountpoint"] or "")
+        try:
+            exists = win.path_exists(volume_path) if volume_path else False
+        except Exception as exc:
+            raise CloudError(f"Could not check Windows volume path {volume_path}: {exc}", 503) from exc
+        if not exists:
+            raise CloudError(f"Windows volume path is not available: {volume_path}", 400)
+        env = dict(env)
+        env.setdefault("STRATOS_VOLUME_PATH", volume_path)
+
     with _state_lock:
         with db.tx() as conn:
             _compute_quota(conn, sid, cpu, memory_mb)
@@ -1041,7 +1207,7 @@ def _launch_windows(data: dict, sub: Any, name: str, cpu: float, memory_mb: int,
 
         iid = _vid("i")
         try:
-            pid = win.launch_process(iid, name, sid, template, command, listen_port, env)
+            pid = win.launch_process(iid, name, sid, template, command, listen_port, env, workdir=volume_path)
         except CloudError:
             raise
         except Exception as exc:
@@ -1055,8 +1221,9 @@ def _launch_windows(data: dict, sub: Any, name: str, cpu: float, memory_mb: int,
                 conn.execute(
                     """INSERT INTO instances (id, subsystem_id, name, node, kind, image, command, template, cpu, memory_mb, env_json,
                            secret_ids_json, volume_id, mount_path, host_port, container_port, container_id, pid, status, status_detail, created_at, updated_at)
-                       VALUES (?, ?, ?, 'windows', 'process', ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, ?, 'running', NULL, ?, ?)""",
-                    (iid, sid, name, image, command, template, cpu, memory_mb, json.dumps(stored_env), json.dumps(secret_ids), listen_port, pid, now, now),
+                       VALUES (?, ?, ?, 'windows', 'process', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 'running', NULL, ?, ?)""",
+                    (iid, sid, name, image, command, template, cpu, memory_mb, json.dumps(stored_env), json.dumps(secret_ids),
+                     volume["id"] if volume else None, volume_path, listen_port, pid, now, now),
                 )
                 svc_id = None
                 if publish:
@@ -1092,6 +1259,10 @@ def instance_action(iid: str, action: str, actor: str = "admin") -> dict:
         svc = db.q1("SELECT id FROM services WHERE instance_id = ?", (iid,))
         svc_id = svc["id"] if svc else None
         now = db.utcnow()
+        # Persist intent first so boot/crash recovery knows what this instance should be doing.
+        with db.tx() as conn:
+            conn.execute("UPDATE instances SET desired_state = ?, updated_at = ? WHERE id = ?",
+                         ("stopped" if action == "stop" else "running", now, iid))
         try:
             if node == "linux":
                 cid = row["container_id"]
@@ -1107,6 +1278,11 @@ def instance_action(iid: str, action: str, actor: str = "admin") -> dict:
                             conn.execute("UPDATE services SET checks_json = '{}' WHERE id = ?", (svc_id,))
                             conn.execute("UPDATE health_checks SET last_status = 'paused', last_detail = 'Instance stopped — monitoring paused', consecutive_failures = 0, last_checked_at = ?, updated_at = ? WHERE service_id = ?", (now, now, svc_id))
                 else:
+                    if action in ("start", "restart") and row["volume_id"]:
+                        vrow = db.q1("SELECT * FROM volumes WHERE id = ?", (row["volume_id"],))
+                        if vrow and vrow["driver"] == "drive":
+                            letter = normalize_drive_letter(str(vrow["windows_path"] or "T")[:1])
+                            ensure_drive_mount(letter)
                     if action == "start":
                         proc = docker(["start", cid], timeout=35)
                         verb = "start"

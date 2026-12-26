@@ -22,6 +22,7 @@
   const OS_META = {
     linux: { label: 'Linux', icon: 'terminal', color: '#fbbf24' },
     windows: { label: 'Windows', icon: 'app-window', color: '#60a5fa' },
+    shared: { label: 'Shared', icon: 'hard-drive', color: '#2dd4bf' },
   };
   const DEFAULT_PATHS = { linux: '/home', windows: 'C:\\Users' };
 
@@ -599,8 +600,9 @@
       <label class="check-row" id="lf-publish-row"><input type="checkbox" id="lf-publish" checked /><span><span class="cr-main">Publish service through the gateway</span><span class="cr-sub">Creates an HTTP route at <code class="mono" id="lf-gw-hint">/gw/…</code> and probes it from both nodes.</span></span></label>
       <div class="field" id="lf-port-wrap"><label for="lf-port" id="lf-port-label">Container port</label><input class="input input-mono" id="lf-port" name="port" type="number" min="1" max="65535" placeholder="e.g. 80" /><div class="hint" id="lf-port-hint"></div></div>
       <div id="lf-volume-wrap">
-        <div class="field"><label for="lf-volume">Volume <span class="opt">optional · Linux only</span></label><select class="input" id="lf-volume"></select></div>
+        <div class="field"><label for="lf-volume">Volume <span class="opt">optional</span></label><select class="input" id="lf-volume"></select></div>
         <div class="field" id="lf-mount-wrap" style="display:none"><label for="lf-mount">Mount path inside container</label><input class="input input-mono" id="lf-mount" value="/data" /></div>
+        <div class="hint" id="lf-winvol-hint" style="display:none;margin:-6px 0 12px">The Windows process starts in the volume folder and receives its path in <span class="mono">$env:STRATOS_VOLUME_PATH</span>.</div>
       </div>
       <div class="field"><label>Secrets <span class="opt">encrypted · injected as env vars · optional</span></label><div class="secret-pick-list" id="lf-secrets"></div><div class="hint">Selected secrets are decrypted in memory only at launch. Rotating a secret affects future launches and restarts, not already-running workloads.</div></div>
       <div class="field"><label for="lf-env">Environment variables <span class="opt">optional · one KEY=value per line</span></label><textarea class="input input-mono" id="lf-env" rows="2" spellcheck="false" placeholder="APP_ENV=production&#10;PORT=8080"></textarea></div>
@@ -629,6 +631,7 @@
         const volSel = el.querySelector('#lf-volume');
         const mountWrap = el.querySelector('#lf-mount-wrap');
         const mountInput = el.querySelector('#lf-mount');
+        const winVolHint = el.querySelector('#lf-winvol-hint');
         const secretsEl = el.querySelector('#lf-secrets');
         const picksEl = el.querySelector('#lf-picks');
         const fieldsEl = el.querySelector('#lf-fields');
@@ -671,12 +674,20 @@
         });
 
         function renderVolumes() {
-          if (ui.os !== 'linux') { volWrap.style.display = 'none'; return; }
+          const isWin = ui.os === 'windows';
           volWrap.style.display = '';
-          const list = (state.volumes || []).filter((v) => v.subsystem_id === ui.subsystemId && v.node === 'linux');
-          volSel.innerHTML = `<option value="">None — ephemeral container filesystem</option>` + list.map((v) => `<option value="${esc(v.id)}">${esc(v.name)} · ${esc(v.id)}${v.attached_to ? ' · attached to ' + esc(v.attached_to.name) : ' · available'}</option>`).join('');
+          const allowed = isWin ? ['windows', 'shared'] : ['linux', 'shared'];
+          const list = (state.volumes || []).filter((v) => v.subsystem_id === ui.subsystemId && allowed.includes(v.node));
+          const noneLabel = isWin ? 'None — no attached volume' : 'None — ephemeral container filesystem';
+          volSel.innerHTML = `<option value="">${noneLabel}</option>` + list.map((v) => `<option value="${esc(v.id)}">${esc(v.name)} · ${esc(v.id)}${v.driver === 'drive' ? ' · shared drive' : ''}${v.attached_to ? ' · attached to ' + esc(v.attached_to.name) : ' · available'}</option>`).join('');
           volSel.disabled = !list.length;
-          mountWrap.style.display = 'none';
+          if (!isWin) {
+            mountWrap.style.display = volSel.value ? '' : 'none';
+            if (winVolHint) winVolHint.style.display = 'none';
+          } else {
+            mountWrap.style.display = 'none';
+            if (winVolHint) winVolHint.style.display = volSel.value ? '' : 'none';
+          }
         }
 
         function quotaCheck() {
@@ -711,7 +722,6 @@
           } else {
             portHint.textContent = 'Published on 127.0.0.1 of the Linux node and reachable from Windows via localhost. The gateway only proxies HTTP.';
           }
-          volWrap.style.display = isWin ? 'none' : '';
           quotaCheck();
         }
 
@@ -770,7 +780,14 @@
           ui.publish = publishCb.checked;
           sync();
         });
-        volSel.addEventListener('change', () => { mountWrap.style.display = volSel.value ? '' : 'none'; });
+        volSel.addEventListener('change', () => {
+          if (ui.os === 'windows') {
+            mountWrap.style.display = 'none';
+            if (winVolHint) winVolHint.style.display = volSel.value ? '' : 'none';
+          } else {
+            mountWrap.style.display = volSel.value ? '' : 'none';
+          }
+        });
         nameInput.addEventListener('input', () => {
           const clean = nameInput.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
           if (clean !== nameInput.value) nameInput.value = clean;
@@ -821,6 +838,7 @@
             }
           } else {
             payload.template = ui.template;
+            if (volSel.value) payload.volume_id = volSel.value;
             if (ui.template === 'custom') {
               const cmd = el.querySelector('#lf-wcmd').value.trim();
               if (!cmd) { showFormError(errBox, 'Enter the PowerShell command to run.'); return; }
@@ -1031,6 +1049,7 @@
       { group: 'Navigate', label: 'Subsystems', icon: 'layers', run: () => S.go('subsystems') },
       { group: 'Navigate', label: 'Instances', icon: 'box', run: () => S.go('instances') },
       { group: 'Navigate', label: 'Services & gateway', icon: 'globe', run: () => S.go('services') },
+      { group: 'Navigate', label: 'Discovery & Create', icon: 'search', hint: 'Scan this OS and launch what it has', run: () => S.go('discovery') },
       { group: 'Navigate', label: 'Storage volumes', icon: 'hard-drive', run: () => S.go('storage') },
       { group: 'Navigate', label: 'Health checks & alerts', icon: 'shield-check', run: () => S.go('health') },
       { group: 'Navigate', label: 'Scheduler & backups', icon: 'clock', run: () => S.go('scheduler') },
@@ -1144,6 +1163,7 @@
           <a class="nav-item" data-route="subsystems" href="#/subsystems">${icon('layers')}<span>Subsystems</span><span class="nav-count" id="nav-count-subsystems">0</span></a>
           <a class="nav-item" data-route="instances" href="#/instances">${icon('box')}<span>Instances</span><span class="nav-count" id="nav-count-instances">0</span></a>
           <a class="nav-item" data-route="services" href="#/services">${icon('globe')}<span>Services</span><span class="nav-count" id="nav-count-services">0</span></a>
+          <a class="nav-item" data-route="discovery" href="#/discovery">${icon('search')}<span>Discovery &amp; Create</span></a>
           <a class="nav-item" data-route="storage" href="#/storage">${icon('hard-drive')}<span>Storage</span></a>
           <div class="nav-label">Operations</div>
           <a class="nav-item" data-route="health" href="#/health">${icon('shield-check')}<span>Health &amp; alerts</span></a>

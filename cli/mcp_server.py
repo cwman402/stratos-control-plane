@@ -109,7 +109,7 @@ def t_launch_instance(c: StratosClient, a: dict) -> Any:
     payload = {"subsystem_id": _resolve_subsystem(c, a["subsystem"]), "name": a["name"], "node": a.get("node") or "linux",
                "cpu": float(a.get("cpu") or 0.25), "memory_mb": int(a.get("memory_mb") or 256),
                "publish_service": bool(a.get("publish_service") or False)}
-    for k in ("image", "command", "template", "port"):
+    for k in ("image", "command", "template", "port", "volume_id", "mount_path"):
         if a.get(k) is not None:
             payload[k] = a[k]
     if a.get("env"):
@@ -226,7 +226,9 @@ TOOLS = [
     _tool("launch_instance", "Launch a Linux container or supervised Windows process inside a subsystem. Use interactions with quota limits.",
           _obj({"subsystem": {**S, "description": "Subsystem id or name"}, "name": S, "node": {"type": "string", "enum": ["linux", "windows"]},
                 "image": S, "command": S, "template": S, "port": {**I, "minimum": 1, "maximum": 65535}, "publish_service": B,
-                "cpu": N, "memory_mb": I, "env": OA, "secret_ids": SA}, ["subsystem", "name"]), t_launch_instance),
+                "cpu": N, "memory_mb": I, "env": OA, "secret_ids": SA,
+                "volume_id": {**S, "description": "Optional volume id in the same subsystem (Linux, Windows or shared drive volume)"},
+                "mount_path": {**S, "description": "Mount path inside a Linux container (default /data)"}}, ["subsystem", "name"]), t_launch_instance),
     _tool("list_blueprints", "List built-in and custom blueprints.", _obj(), t_list_blueprints),
     _tool("deploy_blueprint", "Deploy a blueprint as a brand-new subsystem. Returns the deployment and the new subsystem API key (shown once).",
           _obj({"blueprint": {**S, "description": "Blueprint id or name"}, "subsystem_name": S, "description": S}, ["blueprint", "subsystem_name"]), t_deploy_blueprint),
