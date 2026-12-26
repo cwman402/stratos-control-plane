@@ -1,11 +1,15 @@
 # Stratos — Infrastructure Control Plane
 
+[![CI](https://github.com/cwman402/stratos-control-plane/actions/workflows/ci.yml/badge.svg)](https://github.com/cwman402/stratos-control-plane/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
+
 **One web interface for total control of your Linux and Windows machines, with services wired between them and AWS-style sub-systems you can create in seconds.**
 
 Stratos is a self-hosted DevOps control plane that runs inside WSL2 and talks to both sides of your machine:
 
-- **Linux node** (`cman-r9`, Ubuntu 24.04) — Docker via the Docker socket, real PTY bash, systemd, processes, files, and an opt-in **root shell / root file mode** through a short-lived privileged helper container.
-- **Windows node** (`CMAN-R9`, Windows 11) — services, processes, files, and supervised PowerShell workloads through WSL interoperability (`powershell.exe`).
+- **Linux node** (Ubuntu 24.04) — Docker via the Docker socket, real PTY bash, systemd, processes, files, and an opt-in **root shell / root file mode** through a short-lived privileged helper container.
+- **Windows node** (Windows 11) — services, processes, files, and supervised PowerShell workloads through WSL interoperability (`powershell.exe`).
 - **Cross-OS service fabric** — one HTTP gateway at `/gw/<subsystem>/<service>/` that routes to Linux containers and Windows processes, and probes every route from *both* operating systems.
 - **Subsystems** — isolated “accounts” with their own Docker network/CIDR, Windows workspace, hard quotas, gateway routes and a hashed API key.
 - **Discovery & Create** — scans the local Linux node (systemd services, Docker containers/images, desktop apps, snap/flatpak) and Windows node (services, installed programs) and launches any discovered item as a new subsystem or as an instance inside an existing one.
@@ -14,36 +18,17 @@ Stratos is a self-hosted DevOps control plane that runs inside WSL2 and talks to
 - **Health checks, self-healing & alerts** — scheduled HTTP/TCP probes per service, incident timeline, automatic instance restart after a failure threshold, and notifications to webhooks, Slack, Discord, Telegram or ntfy.
 - **Scheduler & backups** — cron-style jobs for volume/database backups, restarts, Docker hygiene, history cleanup and commands on either host, with run output and one-click restore.
 
+![Stratos demo — UI tour](docs/screenshots/demo.gif)
+
 ![Stratos overview](docs/screenshots/overview.png)
 
 More screenshots: [login](docs/screenshots/login.png) · [blueprints](docs/screenshots/blueprints.png) · [subsystems](docs/screenshots/subsystems.png) · [instances](docs/screenshots/instances.png) · [services](docs/screenshots/services.png) · [health checks](docs/screenshots/health.png) · [alerts](docs/screenshots/alerts.png) · [scheduler & backups](docs/screenshots/scheduler.png) · [secrets](docs/screenshots/secrets.png) · [Linux node](docs/screenshots/linux-node.png) · [Linux network](docs/screenshots/linux-network.png) · [Linux automation](docs/screenshots/linux-automation.png) · [Linux maintenance](docs/screenshots/linux-maintenance.png) · [Windows node](docs/screenshots/windows-node.png) · [Windows firewall](docs/screenshots/windows-network.png) · [Windows tasks](docs/screenshots/windows-tasks.png) · [Windows events](docs/screenshots/windows-maintenance.png) · [terminal](docs/screenshots/terminal.png)
 
 ---
 
-## It is running right now
+## Demo seed
 
-| | |
-|---|---|
-| **URL** | http://127.0.0.1:8080 (also reachable from the Windows side at http://localhost:8080) |
-| **Username** | `admin` |
-| **Password** | stored in `data/admin-password.txt` (mode `0600`; kept in sync when you change it from the UI) |
-| **Project folder** | `/home/cman/stratos` |
-| **Demo API keys** | `data/demo-api-keys.txt` (for the seeded demo services) |
-| **Stop** | `kill "$(cat /home/cman/stratos/data/server.pid)"` |
-| **Start again** | `cd /home/cman/stratos && ./run.sh` or `nohup ./run.sh > data/server.log 2>&1 &` |
-
-### Seeded demo
-
-The database was seeded through Stratos' own API so the dashboard is alive on first load:
-
-- **Subsystem `demo-cloud`** (`172.30.1.0/24`, teal) with:
-  - `web` — `nginx:alpine` container on Linux (seeded as `web-edge` and re-launched from the UI), 0.25 vCPU / 256 MB, port 80 published, volume `app-data` attached, gateway route `/gw/sub-b54139/web/`.
-  - `win-echo` — supervised PowerShell HTTP echo process on Windows, 0.25 vCPU / 256 MB, auto-assigned port, gateway route `/gw/sub-b54139/win-echo/`.
-  - Both services are verified reachable from Linux **and** Windows.
-- **Subsystem `sandbox`** (`172.30.2.0/24`, violet) — empty, ready for experiments with a 2 vCPU / 2 GB quota.
-- Volume **`app-data`** — a Docker volume attached to `web`.
-
-The demo is disposable: delete it from **Subsystems** (force teardown removes instances, services, volumes, network and Windows workspace).
+On first launch you can seed a disposable demo through the API: a `demo-cloud` subsystem (`172.30.1.0/24`) with an Nginx container on Linux, a supervised PowerShell HTTP echo process on Windows, both exposed through the gateway, plus an empty `sandbox` subsystem and an `app-data` Docker volume. Everything is removed cleanly from **Subsystems → Delete** with force teardown.
 
 ---
 
@@ -95,14 +80,14 @@ Every launch enforces subsystem quotas and duplicates are rejected. Deleting an 
 
 - **Auth**: either a logged-in browser session or a subsystem API key:
   ```bash
-  KEY=$(grep '^demo-cloud:' data/demo-api-keys.txt | awk '{print $2}')
-  curl -H "X-API-Key: $KEY" http://127.0.0.1:8080/gw/sub-b54139/web/
-  curl -H "X-API-Key: $KEY" http://127.0.0.1:8080/gw/sub-b54139/win-echo/hello?x=1
+  KEY="<your-subsystem-api-key>"
+  curl -H "X-API-Key: $KEY" http://127.0.0.1:8080/gw/<subsystem-id>/<service-slug>/
+  curl -H "X-API-Key: $KEY" http://127.0.0.1:8080/gw/<subsystem-id>/<service-slug>/hello?x=1
   # or: -H "Authorization: Bearer $KEY"
   ```
 - The gateway proxies all HTTP methods (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS), forwards bodies, query strings and headers, strips Stratos auth cookies, and returns `502/504/503` JSON errors when upstreams are down.
 - **Reachability probes**: every service is tested from both nodes after registration and on demand:
-  - **From Linux**: Linux targets via `127.0.0.1:<port>`, Windows targets via the Windows host IP (`172.23.96.1:<port>`, the default route of the WSL network).
+  - **From Linux**: Linux targets via `127.0.0.1:<port>`, Windows targets via the Windows host IP (the default route of the WSL network, e.g. `ip route show default`).
   - **From Windows**: via `localhost:<port>` (WSL localhost forwarding works in both directions).
   - Each chip shows latency/status with the probe target and detail in its tooltip.
 - **Register service** lets you attach a gateway route to any exposed instance that doesn't already have one (for example a Windows echo instance launched with publishing turned off).
@@ -278,17 +263,19 @@ stratos/
 
 ### Quick start
 ```bash
-cd /home/cman/stratos
+git clone https://github.com/cwman402/stratos-control-plane.git
+cd stratos-control-plane
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ./run.sh                      # http://127.0.0.1:8080
 # or in the background:
 nohup ./run.sh > data/server.log 2>&1 & echo $! > data/server.pid
 ```
 
-- `run.sh` uses `/home/cman/venv/bin/python` if present, otherwise `python3`.
-- Password: `data/admin-password.txt` (mode `0600`). You can change it from the avatar menu → **Change password** (revokes other sessions and updates the password file). If the database hash and that file ever get out of sync or you are locked out, reset it from the shell:
+- `run.sh` picks `$PYTHON`, then `.venv/bin/python` or `venv/bin/python` if present, otherwise `python3`.
+- On first launch Stratos generates an admin password at `data/admin-password.txt` (mode `0600`), or uses `STRATOS_ADMIN_PASSWORD`. You can change it from the avatar menu → **Change password** (revokes other sessions and updates the password file). If the database hash and that file ever get out of sync or you are locked out, reset it from the shell:
   ```bash
-  /home/cman/venv/bin/python scripts/reset_password.py            # re-apply the password in data/admin-password.txt
-  /home/cman/venv/bin/python scripts/reset_password.py 'new-pass' # set a specific password
+  .venv/bin/python scripts/reset_password.py            # re-apply the password in data/admin-password.txt
+  .venv/bin/python scripts/reset_password.py 'new-pass' # set a specific password
   ```
   Reset revokes all sessions and needs no restart.
 - To expose Stratos on your LAN or Tailscale, set `STRATOS_HOST=0.0.0.0` — **only do this behind TLS / a trusted network**. The default `127.0.0.1` plus WSL localhost forwarding already lets your Windows browser use `http://localhost:8080`.
