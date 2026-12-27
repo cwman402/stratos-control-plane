@@ -16,6 +16,7 @@ Stratos is a self-hosted DevOps control plane that runs inside WSL2 and talks to
 - **Blueprints & deployments** — one-click cross-OS stacks (Nginx, API + worker, Windows automation lab, or custom/imported JSON), deployment history and **rollback/redeploy** from the stored definition.
 - **Secrets vault** — write-only values encrypted at rest, injected into Linux containers and Windows processes as environment variables at launch.
 - **Health checks, self-healing & alerts** — scheduled HTTP/TCP probes per service, incident timeline, automatic instance restart after a failure threshold, and notifications to webhooks, Slack, Discord, Telegram or ntfy.
+- **AI models (Colibri)** — discovers a local Colibri LLM runtime, registers its OpenAI/Anthropic-compatible gateway as a Stratos host service with streaming passthrough, and adds an **AI models** page for engine health, installed models, catalog fit, downloads and model switching.
 - **Scheduler & backups** — cron-style jobs for volume/database backups, restarts, Docker hygiene, history cleanup and commands on either host, with run output and one-click restore.
 
 ![Stratos demo — UI tour](docs/screenshots/demo.gif)
@@ -86,12 +87,20 @@ Every launch enforces subsystem quotas and duplicates are rejected. Deleting an 
   # or: -H "Authorization: Bearer $KEY"
   ```
 - The gateway proxies all HTTP methods (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS), forwards bodies, query strings and headers, strips Stratos auth cookies, and returns `502/504/503` JSON errors when upstreams are down.
+- Responses are streamed as they arrive (including `text/event-stream` SSE for LLM chat tokens). Read timeouts default to 300 s, raised to 1800 s for `/v1/*` and `/api/*` LLM routes (`STRATOS_GATEWAY_READ_TIMEOUT`, `STRATOS_GATEWAY_AI_READ_TIMEOUT`).
 - **Reachability probes**: every service is tested from both nodes after registration and on demand:
   - **From Linux**: Linux targets via `127.0.0.1:<port>`, Windows targets via the Windows host IP (the default route of the WSL network, e.g. `ip route show default`).
   - **From Windows**: via `localhost:<port>` (WSL localhost forwarding works in both directions).
   - Each chip shows latency/status with the probe target and detail in its tooltip.
 - **Register service** lets you attach a gateway route to any exposed instance that doesn't already have one (for example a Windows echo instance launched with publishing turned off).
 - The dashboard's **Cross-OS links** count shows routes verified from the *other* operating system.
+
+### AI models (Colibri)
+- **Discovery & registration**: reads Colibri's `~/.local/share/colibri/setup.json` (gateway port and UI control port, gateway port + 790 by default) and, on startup or **Register service**, creates subsystem `ai`, a Linux `host` instance `colibri`, the `colibri` gateway service and a `/health` check with auto-restart. `STRATOS_COLIBRI_SUBSYSTEM`, `STRATOS_COLIBRI_GATEWAY_URL` and `STRATOS_COLIBRI_UI_URL` override discovery.
+- **OpenAI-compatible route**: `/gw/<ai-subsystem-id>/colibri/v1/` proxies `/v1/models`, `/v1/chat/completions`, `/v1/completions`, `/v1/messages` and the other Colibri endpoints with streaming, tool calling and long generation timeouts. Use the subsystem API key (`Authorization: Bearer …` or `X-API-Key`) or a browser session.
+- **AI models page** (`#/ai`): engine online/offline state, active model and tier, measured speed, queue/KV stats, host machine info, gateway/health-check registration, installed models with **Use GPU / Use RAM** switching, the catalog with per-tier fit estimates, and live download/switch jobs with cancel. **Start engine**, **Stop** and **Restart engine** drive the host process through `coli start --background --no-browser` / `coli stop`; stopping through Stratos pauses monitoring and keeps it stopped, while an unexpected crash is healed by the health check.
+- **Control proxy**: catalog, download, switch and benchmark calls are proxied server-side to Colibri's loopback-only control server (`/api/ai/overview`, `/api/ai/models/*`, `/api/ai/measure`, `/api/ai/engine/action`), because those routes reject non-loopback or cross-origin browser calls.
+- Host `kind=host` instances follow a local TCP listener, appear on **Instances** with host-process actions/logs, and are skipped by container/Docker cleanup.
 
 ### Storage
 - **Linux volumes** are Docker volumes named `stratos-<subsystem>-<name>` with labels, attachable to containers on the same subsystem.
@@ -237,7 +246,8 @@ stratos/
 │   │   ├── alerts.py      alert channels, dispatch, delivery log
 │   │   ├── scheduler.py   cron parser/worker, jobs, backups, restore
 │   │   ├── node_extras.py ports, firewall, timers/cron, tasks, events, updates, users, disk
-│   │   ├── gateway.py     /gw reverse proxy
+│   │   ├── gateway.py     /gw reverse proxy (streaming, long AI timeouts)
+│   │   ├── colibri.py     Colibri local-LLM discovery, host service, control proxy
 │   │   ├── terminal.py    Linux PTY + Windows line-mode WebSocket sessions
 │   │   ├── files_api.py   Linux/Windows/root file operations
 │   │   ├── linux_node.py  telemetry, processes, systemd
@@ -295,6 +305,11 @@ sudo systemctl daemon-reload && sudo systemctl enable --now stratos
 | `STRATOS_ADMIN_USERNAME` | `admin` | Initial admin username |
 | `STRATOS_ADMIN_PASSWORD` | generated | Initial password (overrides file; existing users are not overwritten) |
 | `STRATOS_DATA_DIR` | `./data` | SQLite DB, password file, state |
+| `STRATOS_COLIBRI_SUBSYSTEM` | `ai` | Subsystem that owns the Colibri host service |
+| `STRATOS_COLIBRI_GATEWAY_URL` | from `setup.json` | Override the local Colibri gateway URL |
+| `STRATOS_COLIBRI_UI_URL` | from `setup.json` | Override the Colibri UI/control server URL |
+| `STRATOS_GATEWAY_READ_TIMEOUT` | `300` | Gateway read timeout (seconds) for ordinary services |
+| `STRATOS_GATEWAY_AI_READ_TIMEOUT` | `1800` | Gateway read timeout (seconds) for `/v1/*` and `/api/*` routes |
 
 ### Requirements
 - Linux with Docker daemon reachable by the running user (member of `docker` group) — required for subsystems, containers, volumes and the root helper.
@@ -336,7 +351,11 @@ All `/api/*` routes except `/api/health` and `/api/auth/login` require the sessi
 | GET | `/api/files/defaults`, `/list`, `/read`, `/download` | Files |
 | POST | `/api/files/write`, `/mkdir`, `/delete` | File mutations (`root:true` for Linux root mode) |
 | WS | `/ws/terminal?node=linux\|windows&root=0\|1&cols=&rows=` | Terminals |
-| ANY | `/gw/{subsystem}/{service}/{path}` | Unified gateway (session or `X-API-Key`) |
+| GET | `/api/ai/overview` | Colibri engine health, gateway/control reachability, registration and model state |
+| POST | `/api/ai/register`, `/api/ai/engine/action` | Register the AI host service / `start\|stop\|restart` the Colibri engine |
+| POST | `/api/ai/models/use`, `/api/ai/models/download`, `/api/ai/models/jobs/{id}/cancel`, `/api/ai/measure` | Switch model, download catalog model, cancel job, re-measure the machine |
+| GET | `/api/ai/models/search?q=`, `/api/ai/models/files?repo=` | Hugging Face GGUF search / variants through the Colibri control server |
+| ANY | `/gw/{subsystem}/{service}/{path}` | Unified gateway (session or `X-API-Key`) — streams responses, long timeout on `/v1/*` |
 
 Example — launch an instance with a secret injected as an env var:
 ```bash
@@ -375,7 +394,8 @@ Stratos is designed as a **single-operator, full-control local admin tool**. It 
 
 - **Local single-host cloud** — “sub-systems” are isolated networks/workspaces/quotas on this Linux+Windows pair, not remote regions or VMs. Auto CIDR allocation uses `172.30.1.0/24`, `.2.0/24`, … and avoids overlap with existing subsystems.
 - **Windows processes are supervised PowerShell processes**, not Windows containers or VMs. The built-in echo API is a real HTTP server; custom commands can be any long-running or one-shot PowerShell. CPU/memory are quota units, not OS-enforced caps.
-- **Gateway is HTTP-only**; it assumes upstreams speak HTTP. A service handling another protocol can still be published and started, but probe/gateway requests will fail. Responses are buffered (not streamed) with a 30 s timeout.
+- **Gateway is HTTP-only**; it assumes upstreams speak HTTP. A service handling another protocol can still be published and started, but probe/gateway requests will fail. Responses are streamed (including SSE); read timeouts default to 300 s, or 1800 s for `/v1/*` and `/api/*` LLM routes.
+- **AI models / Colibri**: Colibri is an optional external runtime on the Linux host — Stratos manages its registration, health check, gateway route, control proxy and `coli` start/stop, but does not install models itself. Model switching restarts the Colibri engine (in-flight requests are interrupted); stopping via Stratos sets desired state stopped so health auto-restart does not bring it back until you press **Start engine**.
 - **Terminal on Windows is line-mode** (no interactive full-screen console apps like `vim`/`top` over the pipe); Linux is a full PTY.
 - **Linux container ports are published on `127.0.0.1`** inside WSL2. Windows reaches them via `localhost`; they are not exposed to the LAN.
 - **Volumes have no hard size limit**; quota `quota_volumes` counts volumes, and Docker reports no size until written.

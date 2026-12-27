@@ -18,9 +18,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import (
-    access, alerts, audit, auth, blueprints, builds, cloud, config, db, discovery, files_api, gateway, health as health_mod,
-    linux_node, logs_store, metrics_exporter, metrics_hub, node_extras, recovery, root_helper, scheduler, secrets_store,
-    terminal, windows_node as win,
+    access, alerts, audit, auth, blueprints, builds, cloud, colibri, config, db, discovery, files_api, gateway,
+    health as health_mod, linux_node, logs_store, metrics_exporter, metrics_hub, node_extras, recovery, root_helper,
+    scheduler, secrets_store, terminal, windows_node as win,
 )
 
 # ---------------------------------------------------------------------------
@@ -232,6 +232,22 @@ class ServiceTestIn(BaseModel):
     source: Literal["linux", "windows", "both"] = "both"
 
 
+class AIModelUseIn(BaseModel):
+    path: str = Field(min_length=1, max_length=1024)
+    force: bool = False
+    tier: Literal["ram", "gpu"] | None = None
+
+
+class AIModelDownloadIn(BaseModel):
+    id: str | None = None
+    repo: str | None = None
+    stem: str | None = None
+
+
+class AIEngineActionIn(BaseModel):
+    action: Literal["start", "stop", "restart"]
+
+
 class SystemdActionIn(BaseModel):
     unit: str
     action: str
@@ -265,6 +281,10 @@ class FilePathIn(BaseModel):
 async def lifespan(app: FastAPI):
     db.init_db()
     win.ensure_base_dirs()
+    try:
+        colibri.ensure_registration()
+    except Exception as exc:
+        print(f"  [colibri] registration skipped: {exc}")
     metrics_hub.start()
     health_mod.start()
     scheduler.start()
@@ -344,6 +364,11 @@ async def build_error_handler(request: Request, exc: builds.BuildError):
 @app.exception_handler(access.AccessError)
 async def access_error_handler(request: Request, exc: access.AccessError):
     return JSONResponse({"detail": exc.message, "error": "access_error"}, status_code=exc.status)
+
+
+@app.exception_handler(colibri.ColibriError)
+async def colibri_error_handler(request: Request, exc: colibri.ColibriError):
+    return JSONResponse({"detail": exc.message}, status_code=exc.status)
 
 
 @app.exception_handler(Exception)
@@ -894,6 +919,60 @@ def run_health_check(check_id: str, user: str = Depends(auth.require_user)) -> d
 @app.get("/api/health/incidents")
 def get_health_incidents(limit: int = Query(80, ge=1, le=500), user: str = Depends(auth.require_user)) -> dict:
     return {"incidents": health_mod.list_incidents(limit)}
+
+
+# ---------------------------------------------------------------------------
+# AI models (Colibri integration)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/ai/overview")
+def get_ai_overview(user: str = Depends(auth.require_user)) -> dict:
+    return colibri.overview()
+
+
+@app.post("/api/ai/register")
+def post_ai_register(user: str = Depends(auth.require_user)) -> dict:
+    res = colibri.ensure_registration(user)
+    return {"result": res, "registration": colibri.registration()}
+
+
+@app.post("/api/ai/models/use")
+def post_ai_model_use(body: AIModelUseIn, user: str = Depends(auth.require_user)) -> dict:
+    return colibri.model_use(body.model_dump(), user)
+
+
+@app.post("/api/ai/models/download")
+def post_ai_model_download(body: AIModelDownloadIn, user: str = Depends(auth.require_user)) -> dict:
+    return colibri.model_download(body.model_dump(), user)
+
+
+@app.post("/api/ai/models/jobs/{job_id}/cancel")
+def post_ai_job_cancel(job_id: str, user: str = Depends(auth.require_user)) -> dict:
+    return colibri.job_cancel(job_id, user)
+
+
+@app.get("/api/ai/models/search")
+def get_ai_model_search(q: str = Query(""), user: str = Depends(auth.require_user)) -> dict:
+    return colibri.model_search(q)
+
+
+@app.get("/api/ai/models/files")
+def get_ai_model_files(repo: str = Query(...), user: str = Depends(auth.require_user)) -> dict:
+    return colibri.model_files(repo)
+
+
+@app.post("/api/ai/measure")
+def post_ai_measure(user: str = Depends(auth.require_user)) -> dict:
+    return colibri.measure()
+
+
+@app.post("/api/ai/engine/action")
+def post_ai_engine_action(body: AIEngineActionIn, user: str = Depends(auth.require_user)) -> dict:
+    reg = colibri.ensure_registration(user)
+    if not reg.get("registered"):
+        raise HTTPException(status_code=400, detail="Colibri is not configured or could not be registered")
+    cloud.instance_action(reg["instance_id"], body.action, user)
+    return {"ok": True, "action": body.action, "registration": colibri.registration()}
 
 
 @app.get("/api/alerts/channels")

@@ -572,8 +572,9 @@
       <thead><tr><th>Instance</th><th>Subsystem</th><th>Node</th><th>Runtime</th><th>Size</th><th>Endpoint</th><th>Status</th><th class="actions">Actions</th></tr></thead>
       <tbody>${rows.map((i) => {
         const sc = hexForSubsystem(i.subsystem_id);
-        const runtimeMain = i.node === 'linux' ? i.image : (i.template === 'echo' ? 'PowerShell · HTTP echo' : 'PowerShell · custom');
-        const runtimeSub = i.node === 'linux' ? (i.command ? truncate(i.command, 34) : `template · ${i.template || 'custom'}`) : (i.template === 'echo' ? 'built-in listener' : truncate(i.command || '', 34));
+        const isHost = i.kind === 'host';
+        const runtimeMain = isHost ? 'Colibri · host service' : (i.node === 'linux' ? i.image : (i.template === 'echo' ? 'PowerShell · HTTP echo' : 'PowerShell · custom'));
+        const runtimeSub = isHost ? 'local LLM gateway · managed by Stratos' : (i.node === 'linux' ? (i.command ? truncate(i.command, 34) : `template · ${i.template || 'custom'}`) : (i.template === 'echo' ? 'built-in listener' : truncate(i.command || '', 34)));
         let endpoint = '<span class="dim">internal only</span>';
         if (i.host_port) {
           endpoint = `<span class="mono" style="font-size:12px">:${i.host_port}</span>${i.service_slug ? ` <a class="link" style="font-size:11.5px;margin-left:5px" href="/gw/${esc(i.subsystem_id)}/${esc(i.service_slug)}/" target="_blank" rel="noopener" title="Open gateway route">service ↗</a>` : ` <span class="dim" style="font-size:11.5px">no service</span>`}`;
@@ -584,11 +585,11 @@
           <td><span style="display:inline-flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:3px;background:${sc};flex:none"></span>${esc(i.subsystem_name || '—')}</span></td>
           <td>${osChip(i.node)}</td>
           <td><div class="cell-stack"><div class="cell-main" style="font-family:var(--mono);font-size:11.8px;font-weight:500">${esc(truncate(runtimeMain, 28))}</div><div class="cell-sub" title="${esc(i.command || '')}">${esc(runtimeSub)}</div></div></td>
-          <td><div class="cell-main" style="font-size:12.3px">${fmtCpu(i.cpu)} vCPU</div><div class="cell-sub">${fmtMB(i.memory_mb)}</div></td>
+          <td>${isHost ? '<div class="cell-main" style="font-size:12.3px">Host process</div><div class="cell-sub">no container quota</div>' : `<div class="cell-main" style="font-size:12.3px">${fmtCpu(i.cpu)} vCPU</div><div class="cell-sub">${fmtMB(i.memory_mb)}</div>`}</td>
           <td>${endpoint}</td>
           <td>${instanceStatusBadge(i)}</td>
           <td class="actions"><div class="cell-actions">
-            ${i.node === 'linux' ? `<button type="button" class="btn btn-ghost btn-icon btn-sm" data-inst-action="terminal" data-id="${esc(i.id)}" ${running ? 'title="Open container shell" aria-label="Open container shell"' : 'disabled title="Start the instance to open a shell" aria-label="Open container shell"'} >${icon('terminal')}</button>` : ''}
+            ${i.node === 'linux' && !isHost ? `<button type="button" class="btn btn-ghost btn-icon btn-sm" data-inst-action="terminal" data-id="${esc(i.id)}" ${running ? 'title="Open container shell" aria-label="Open container shell"' : 'disabled title="Start the instance to open a shell" aria-label="Open container shell"'} >${icon('terminal')}</button>` : ''}
             <button type="button" class="btn btn-ghost btn-icon btn-sm" data-inst-action="logs" data-id="${esc(i.id)}" title="View logs" aria-label="View logs">${icon('file-text')}</button>
             ${running
               ? `<button type="button" class="btn btn-ghost btn-icon btn-sm" data-inst-action="stop" data-id="${esc(i.id)}" title="Stop instance" aria-label="Stop">${icon('square')}</button>`
@@ -643,11 +644,14 @@
       }
       if (action === 'logs') { openLogsModal(inst); return; }
       if (action === 'delete') {
+        const isHostInst = inst.kind === 'host';
         const ok = await confirmDialog({
           title: `Delete instance "${inst.name}"?`,
-          message: `The ${OS_META[inst.node].label} ${inst.node === 'linux' ? 'container' : 'process'} is stopped and removed, along with any gateway service attached to it.`,
-          detail: 'Volumes attached to the instance are kept — delete them separately in Storage if you no longer need the data.',
-          confirmLabel: 'Delete instance', danger: true,
+          message: isHostInst
+            ? 'Only the Stratos registration (host instance, gateway service and health check) is removed. The Colibri host process keeps running.'
+            : `The ${OS_META[inst.node].label} ${inst.node === 'linux' ? 'container' : 'process'} is stopped and removed, along with any gateway service attached to it.`,
+          detail: isHostInst ? 'Restart Stratos or use the AI models page to register it again.' : 'Volumes attached to the instance are kept — delete them separately in Storage if you no longer need the data.',
+          confirmLabel: isHostInst ? 'Remove registration' : 'Delete instance', danger: true,
         });
         if (!ok) return;
         setBtnBusy(btn, true);
@@ -663,9 +667,13 @@
         const verb = action === 'stop' ? 'Stop' : 'Restart';
         const ok = await confirmDialog({
           title: `${verb} instance "${inst.name}"?`,
-          message: action === 'stop'
-            ? `The ${OS_META[inst.node].label} ${inst.node === 'linux' ? 'container' : 'process'} is stopped. Its gateway service will report the upstream as unavailable until it is started again.`
-            : `The ${OS_META[inst.node].label} ${inst.node === 'linux' ? 'container' : 'process'} is restarted in place. In-flight requests are interrupted briefly.`,
+          message: inst.kind === 'host'
+            ? (action === 'stop'
+              ? 'The Colibri host process is stopped (`coli stop`); its gateway service is paused until it is started again.'
+              : 'The Colibri host process is restarted (`coli stop` + `coli start`). In-flight requests are interrupted.')
+            : (action === 'stop'
+              ? `The ${OS_META[inst.node].label} ${inst.node === 'linux' ? 'container' : 'process'} is stopped. Its gateway service will report the upstream as unavailable until it is started again.`
+              : `The ${OS_META[inst.node].label} ${inst.node === 'linux' ? 'container' : 'process'} is restarted in place. In-flight requests are interrupted briefly.`),
           confirmLabel: `${verb} instance`, danger: action === 'stop',
         });
         if (!ok) return;
@@ -4421,6 +4429,328 @@
   }
 
   // ---------------------------------------------------------------------------
+  // AI models (Colibri)
+  // ---------------------------------------------------------------------------
+
+  function aiJobActive(job) {
+    return !!job && ['queued', 'downloading', 'installing', 'starting', 'building', 'running'].includes(job.state);
+  }
+
+  function aiJobTone(state) {
+    if (state === 'done') return 'green';
+    if (state === 'error') return 'red';
+    if (state === 'queued') return 'amber';
+    return 'blue';
+  }
+
+  function aiTierBadges(tiers) {
+    if (!tiers || typeof tiers !== 'object') return '<span class="dim">no estimate</span>';
+    return [['gpu', 'GPU'], ['ram', 'RAM'], ['ssd', 'SSD']].map(([k, label]) => {
+      const t = tiers[k];
+      if (!t || typeof t !== 'object') return '';
+      const est = t.est != null ? `${fmtNum(t.est, 1)} tok/s` : (t.est_lo != null ? `${fmtNum(t.est_lo, 1)}–${fmtNum(t.est_hi, 1)} tok/s` : '');
+      if (t.fits) return `<span class="badge teal" title="${esc(t.why || '')}">${label}${est ? ' · ' + esc(est) : ' ✓'}</span>`;
+      return `<span class="badge gray" title="${esc(t.why || '')}">${label} ✕</span>`;
+    }).filter(Boolean).join(' ');
+  }
+
+  async function viewAI(soft = false) {
+    if (state.route !== 'ai') return;
+    if (!soft) setLoading();
+    try {
+      const data = await api('/ai/overview');
+      if (state.route !== 'ai') return;
+      state.aiOverview = data;
+      state.aiOnline = !!(data.gateway && data.gateway.reachable) || !!(data.control && data.control.reachable);
+      syncNav();
+      drawAI();
+    } catch (err) {
+      if (soft) { toast(err.message, 'error'); return; }
+      throw err;
+    }
+  }
+
+  function drawAI() {
+    const v = view();
+    if (!v) return;
+    const d = state.aiOverview || {};
+    const cfg = d.config || {};
+    const gw = d.gateway || {};
+    const ctrl = d.control || {};
+    const reg = d.registration || {};
+    const catalog = ctrl.catalog || {};
+    const machine = ctrl.machine || catalog.machine || {};
+    const health = gw.health || {};
+    const modelJson = gw.models || {};
+    const profile = gw.profile || {};
+    const jobs = Array.isArray(ctrl.jobs) ? ctrl.jobs : [];
+    const installed = Array.isArray(catalog.installed) ? catalog.installed : [];
+    const catalogRows = Array.isArray(catalog.catalog) ? catalog.catalog : [];
+    const activePath = catalog.in_use || cfg.model_dir || '';
+    const activeTier = catalog.in_use_tier || '';
+    const gwUp = !!gw.reachable;
+    const ctrlUp = !!ctrl.reachable;
+    const svc = reg.service || {};
+    const sub = reg.subsystem || {};
+    const hc = reg.health_check || {};
+    const modelData = Array.isArray(modelJson.data) ? modelJson.data : [];
+    const activeInstalled = installed.find((r) => r.in_use || (activePath && r.path === activePath));
+    const activeName = (activeInstalled && activeInstalled.name) || (cfg.model && cfg.model.name) || (modelData[0] && modelData[0].id) || 'No model loaded';
+    const modelId = (modelData[0] && modelData[0].id) || '';
+    const turns = Array.isArray(profile.turns) ? profile.turns : [];
+    const lastTurn = turns.length ? turns[turns.length - 1] : null;
+    const liveSpeed = lastTurn && Number(lastTurn.wall_s) > 0 ? Number(lastTurn.completion_tokens || 0) / Number(lastTurn.wall_s) : null;
+    const measuredEntry = activeInstalled && activeInstalled.measured && typeof activeInstalled.measured === 'object'
+      ? (activeInstalled.measured.gpu || activeInstalled.measured.ram) : null;
+    const measured = measuredEntry && measuredEntry.tok_s != null ? measuredEntry.tok_s : null;
+    const speed = liveSpeed != null ? `${fmtNum(liveSpeed, 2)} tok/s` : (measured != null ? `${fmtNum(measured, 1)} tok/s` : '—');
+    const speedMeta = liveSpeed != null ? 'last turn' : (measured != null ? 'measured median' : 'no finished turns yet');
+    const sch = health.scheduler || {};
+    const sysInfo = health.system || {};
+    const bestMap = catalog.best || {};
+    const apiBase = reg.api_base_path ? location.origin + reg.api_base_path : ((cfg.gateway_url || '') + '/v1');
+    const gpuNames = Array.isArray(machine.gpus) ? machine.gpus.map((g) => g.name).filter(Boolean).join(', ') : (cfg.model && cfg.model.gpu) || '—';
+    const bench = machine.bench || {};
+
+    let hcBadge = '<span class="badge gray">not registered</span>';
+    if (hc.id) {
+      const tone = hc.last_status === 'healthy' ? 'green' : (hc.last_status === 'paused' ? 'gray' : (hc.last_status === 'unhealthy' ? 'red' : 'amber'));
+      hcBadge = `<span class="badge ${tone}" title="${esc(hc.last_detail || '')}"><span class="dot ${tone === 'gray' ? '' : tone}"></span>${esc(hc.last_status || 'pending')}</span><span class="cell-sub" style="margin-left:6px">${esc(truncate(hc.last_detail || 'waiting for first probe', 48))}</span>`;
+    }
+
+    let notices = '';
+    if (!cfg.configured) {
+      notices += `<div class="notice warn">${icon('cpu')}<div class="grow"><b>Colibri is not configured on this host.</b> Run <span class="mono">coli setup</span> to install a local model; Stratos picks it up on the next start or with <b>Register service</b>.</div></div>`;
+    } else {
+      if (!gwUp) notices += `<div class="notice danger">${icon('triangle-alert')}<div class="grow"><b>Colibri gateway is not reachable at <span class="mono">${esc(cfg.gateway_url || '')}</span>.</b>${ctrlUp ? ' Use <b>Start engine</b> below to launch `coli start`.' : ' Start it with <span class="mono">coli start</span> on the Linux host.'}</div></div>`;
+      if (!ctrlUp) notices += `<div class="notice warn">${icon('cpu')}<div class="grow"><b>Colibri control server is not reachable at <span class="mono">${esc(cfg.ui_url || '')}</span>.</b> Model catalog, downloads and switching need it — <span class="mono">coli start</span> / <span class="mono">coli web</span> launches the UI beside the gateway on gateway port + 790.</div></div>`;
+    }
+    notices += `<div class="notice info">${icon('info')}<div class="grow"><b>Switching restarts Colibri's engine.</b> In-flight requests are interrupted and the new model reloads; one model is active at a time and the queue holds ${esc(sch.max_queue != null ? sch.max_queue : 8)} requests. Model downloads are large and stored in <span class="mono">${esc((catalog.roots && catalog.roots[0]) || machine.models_dir || cfg.model_dir || '—')}</span>.</div></div>`;
+
+    const installedHtml = installed.length ? `<div class="table-wrap"><table class="data">
+      <thead><tr><th>Model</th><th>Location</th><th>Fit &amp; speed</th><th class="actions">Action</th></tr></thead>
+      <tbody>${installed.map((r) => {
+        const tiers = (r.tiers && typeof r.tiers === 'object') ? r.tiers : {};
+        const use = !!r.in_use || (r.path && activePath && r.path === activePath);
+        const fits = ['gpu', 'ram'].filter((t) => tiers[t] && typeof tiers[t] === 'object' && tiers[t].fits);
+        const measuredTxt = (r.measured && typeof r.measured === 'object')
+          ? Object.entries(r.measured).filter(([, m]) => m && m.tok_s != null).map(([t, m]) => `${t.toUpperCase()} ${fmtNum(m.tok_s, 1)} tok/s`).join(' · ')
+          : '';
+        let buttons = '';
+        if (use) {
+          buttons = `<span class="badge green"><span class="dot green pulse"></span>In use${activeTier ? ' · ' + esc(activeTier.toUpperCase()) : ''}</span>`;
+        } else if (catalog.can_switch) {
+          buttons = (fits.length ? fits : ['']).map((t) => `<button type="button" class="btn btn-secondary btn-sm" data-ai-action="use" data-path="${esc(r.path)}" data-tier="${t}" title="Restart Colibri on this model${t ? ' (' + t.toUpperCase() + ' tier)' : ''}">${icon('play')}Use${t ? ' ' + t.toUpperCase() : ''}</button>`).join(' ');
+        } else {
+          buttons = '<span class="dim">switching unavailable</span>';
+        }
+        return `<tr>
+          <td><div class="cell-stack"><div class="cell-main">${esc(r.name || r.id)}</div><div class="cell-sub">${esc(r.family || '')}${r.arch ? ' · ' + esc(r.arch) : ''}${r.complete === false ? ' · <span style="color:#fde68a">incomplete download</span>' : ''}</div></div></td>
+          <td><span class="mono" style="font-size:11.5px">${esc(r.path || '—')}</span></td>
+          <td><div class="cell-actions" style="justify-content:flex-start;flex-wrap:wrap">${aiTierBadges(r.tiers)}</div>${measuredTxt ? `<div class="cell-sub">measured: ${esc(measuredTxt)}</div>` : ''}</td>
+          <td class="actions"><div class="cell-actions">${buttons}</div></td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table></div>` : `<div class="empty sm" style="padding:26px 8px"><div class="empty-ico">${icon('box')}</div><h3>No complete models on disk</h3><p>Download one from the catalog below.</p></div>`;
+
+    const catalogHtml = catalogRows.length ? `<div class="table-wrap"><table class="data">
+      <thead><tr><th>Model</th><th>Estimated fit on this machine</th><th class="actions">Action</th></tr></thead>
+      <tbody>${catalogRows.map((r) => {
+        const inst = typeof r.installed === 'string' ? r.installed : '';
+        const tiers = (r.tiers && typeof r.tiers === 'object') ? r.tiers : {};
+        const fitTier = ['gpu', 'ram'].find((t) => tiers[t] && typeof tiers[t] === 'object' && tiers[t].fits) || '';
+        const isActive = inst && activePath && inst === activePath;
+        const bestFor = Object.entries(bestMap).filter(([, id]) => id === r.id).map(([t]) => t.toUpperCase());
+        let action = '';
+        if (inst) {
+          action = isActive ? '<span class="badge green">In use</span>'
+            : (catalog.can_switch ? `<button type="button" class="btn btn-secondary btn-sm" data-ai-action="use" data-path="${esc(inst)}" data-tier="${fitTier}">${icon('play')}Use${fitTier ? ' ' + fitTier.toUpperCase() : ''}</button>` : '<span class="badge blue">Downloaded</span>');
+        } else {
+          action = `<button type="button" class="btn btn-secondary btn-sm" data-ai-action="download" data-id="${esc(r.id)}">${icon('download')}Download</button>`;
+        }
+        return `<tr>
+          <td><div class="cell-stack"><div class="cell-main">${esc(r.name || r.id)}</div><div class="cell-sub">${esc(truncate(r.summary || r.repo || '', 96))}</div></div></td>
+          <td><div class="cell-actions" style="justify-content:flex-start;flex-wrap:wrap">${aiTierBadges(r.tiers)}${bestFor.length ? `<span class="badge violet" title="Best estimated fit for ${esc(bestFor.join('/'))}">Best · ${esc(bestFor.join('/'))}</span>` : ''}</div>${r.why || r.reason ? `<div class="cell-sub">${esc(truncate(String(r.why || r.reason), 84))}</div>` : ''}</td>
+          <td class="actions"><div class="cell-actions">${action}</div></td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table></div>` : `<div class="empty sm" style="padding:24px 8px"><div class="empty-ico">${icon('cpu')}</div><h3>Catalog unavailable</h3><p>The Colibri control server computes what fits this machine.</p></div>`;
+
+    const jobsHtml = jobs.length ? `<div class="ai-jobs">${jobs.map((j) => {
+      const active = aiJobActive(j);
+      const total = Number(j.total || 0);
+      const done = Number(j.done || 0);
+      const pct = total > 0 ? Math.min(100, Math.max(0, (100 * done) / total)) : null;
+      const bits = [];
+      if (j.state === 'downloading' && total) bits.push(`${(done / 1e9).toFixed(2)} / ${(total / 1e9).toFixed(2)} GB`);
+      if (j.rate) bits.push(`${(Number(j.rate) / 1e6).toFixed(1)} MB/s`);
+      if (j.eta != null) bits.push(`eta ${Math.max(1, Math.round(Number(j.eta) / 60))} min`);
+      if (j.msg) bits.push(j.msg);
+      if (j.dest && !j.msg) bits.push(j.dest);
+      if (j.file) bits.push(j.file);
+      return `<div class="ai-job">
+        <div class="ai-job-top"><span class="cell-main" style="font-size:12.8px">${esc(j.title || j.name || j.id)}</span><span class="badge ${aiJobTone(j.state)}">${esc(j.state || 'queued')}</span><span class="badge gray">${esc(j.kind || 'job')}</span>
+          ${active ? `<button type="button" class="btn btn-ghost btn-icon btn-sm danger" data-ai-action="cancel" data-job="${esc(j.id)}" title="Cancel job" aria-label="Cancel job">${icon('x')}</button>` : ''}
+        </div>
+        ${pct != null ? `<div class="ai-progress"><div class="ai-progress-bar" style="width:${pct.toFixed(1)}%"></div></div>` : ''}
+        <div class="run-sub"><span class="mono" style="font-size:11px">${esc(String(j.id || '').slice(0, 8))}</span>${bits.length ? ' · ' + esc(truncate(bits.join(' · '), 160)) : ''}</div>
+      </div>`;
+    }).join('')}</div>` : `<div class="empty sm" style="padding:20px 8px"><div class="empty-ico">${icon('download')}</div><h3>No jobs</h3><p>Model downloads and switch jobs appear here with live progress.</p></div>`;
+
+    const engineBtns = gwUp
+      ? `<button type="button" class="btn btn-secondary btn-sm" data-ai-action="engine" data-op="restart">${icon('rotate-cw')}Restart engine</button>
+         <button type="button" class="btn btn-secondary btn-sm" data-ai-action="engine" data-op="stop" title="Stop Colibri gateway">${icon('square')}Stop</button>`
+      : `<button type="button" class="btn btn-primary btn-sm" data-ai-action="engine" data-op="start">${icon('play')}Start engine</button>`;
+
+    v.innerHTML = `
+      <div class="page-head">
+        <div><h1 class="page-title">AI models</h1><p class="page-sub">Colibri's local LLM runtime: OpenAI-compatible gateway behind the Stratos gateway, installed models, catalog fit for this machine, downloads and model switching.</p></div>
+        <div class="page-actions">
+          ${cfg.ui_url ? `<a class="btn btn-secondary" href="${esc(cfg.ui_url)}" target="_blank" rel="noopener">${icon('external-link')}Colibri UI</a>` : ''}
+          ${cfg.configured ? `<button type="button" class="btn btn-primary" data-ai-action="measure" title="Re-measure CPU, RAM, GPU, disk and bandwidth">${icon('gauge')}Measure machine</button>` : ''}
+        </div>
+      </div>
+      ${notices}
+      <div class="stats-grid">
+        ${statCard('cpu', 'Engine', gwUp ? 'Online' : 'Offline', `Colibri · ${esc(health.arch || (cfg.model && cfg.model.family) || '—')}`, gwUp ? '#34d399' : '#fb7185')}
+        ${statCard('box', 'Active model', `<span style="font-size:14px">${esc(activeName)}</span>`, `${activeTier ? 'tier ' + esc(activeTier.toUpperCase()) + ' · ' : ''}${esc(modelId || (cfg.model && cfg.model.name) || '')}`, '#a78bfa')}
+        ${statCard('zap', 'Speed', esc(speed), esc(speedMeta), '#2dd4bf')}
+        ${statCard('message-square', 'Queue', `${Number(sch.active || 0)} active · ${Number(sch.queued || 0)} queued`, `capacity ${sch.capacity != null ? sch.capacity : '—'} · ${health.kv_slots != null ? health.kv_slots : '—'} KV slots · ${Number(health.engine_restarts || 0)} restarts`, '#60a5fa')}
+      </div>
+      <div class="grid-half" style="margin-bottom:14px">
+        <section class="card">
+          <div class="card-head"><div><div class="card-title">Gateway &amp; registration</div><div class="card-sub">Host service in subsystem <b>${esc(sub.name || cfg.subsystem || 'ai')}</b> · service <b>${esc(svc.slug || cfg.service || 'colibri')}</b></div></div><span class="badge ${gwUp ? 'green' : 'red'}"><span class="dot ${gwUp ? 'green pulse' : 'red'}"></span>${gwUp ? 'Reachable' : 'Unreachable'}</span></div>
+          <div class="card-body">
+            <div class="ai-kv"><span class="ai-k">OpenAI base URL</span><div class="cell-actions" style="justify-content:flex-start"><code class="mono" style="font-size:11.5px">${esc(apiBase)}</code>${reg.api_base_path ? `<button type="button" class="btn btn-ghost btn-icon btn-sm" data-copy="${esc(apiBase)}" title="Copy API base URL" aria-label="Copy API base URL">${icon('copy')}</button>` : ''}</div></div>
+            <div class="ai-kv"><span class="ai-k">Health check</span><div>${hcBadge}${hc.interval_s ? `<span class="cell-sub" style="margin-left:6px">every ${esc(hc.interval_s)}s${hc.auto_restart ? ' · auto-restart on' : ''}</span>` : ''}</div></div>
+            <div class="ai-kv"><span class="ai-k">Local gateway</span><span class="mono" style="font-size:12px">${esc(cfg.gateway_url || '—')}${cfg.gateway_port ? ' · port ' + esc(cfg.gateway_port) : ''}</span></div>
+            <div class="ai-kv"><span class="ai-k">Control server</span><span class="mono" style="font-size:12px">${esc(cfg.ui_url || '—')}</span></div>
+            <div class="ai-kv"><span class="ai-k">Context</span><span>${health.context_tokens ? esc(fmtNum(health.context_tokens, 0)) + ' tokens' : '—'}${(health.capabilities || []).length ? ' · ' + esc(health.capabilities.join(', ')) : ''}</span></div>
+            <div class="ai-actions">
+              ${cfg.configured ? engineBtns : ''}
+              ${(!reg.registered && cfg.configured) ? `<button type="button" class="btn btn-secondary btn-sm" data-ai-action="register">${icon('link-2')}Register service</button>` : ''}
+            </div>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-head"><div><div class="card-title">Host &amp; machine</div><div class="card-sub">What Colibri measures on this Linux host</div></div><span class="badge gray">${esc((cfg.model && cfg.model.backend) || 'backend n/a')}</span></div>
+          <div class="card-body">
+            <div class="ai-kv"><span class="ai-k">CPU</span><span>${esc(machine.cpu || '—')}${machine.cores ? ` · ${esc(machine.cores)} cores` : ''}${machine.physical_cores ? ` (${esc(machine.physical_cores)} physical)` : ''}</span></div>
+            <div class="ai-kv"><span class="ai-k">Memory</span><span>${machine.ram_total_gb != null ? esc(fmtNum(machine.ram_total_gb, 1)) + ' GB total · ' + esc(fmtNum(machine.ram_avail_gb, 1)) + ' GB free' : '—'}${sysInfo.engine_rss_gb != null ? ` · engine RSS ${esc(fmtNum(sysInfo.engine_rss_gb, 2))} GB` : ''}</span></div>
+            <div class="ai-kv"><span class="ai-k">GPU</span><span>${esc(gpuNames)}${machine.gpus && machine.gpus[0] && machine.gpus[0].vram_gb != null ? ` · ${esc(fmtNum(machine.gpus[0].vram_gb, 1))} GB VRAM` : ''}</span></div>
+            <div class="ai-kv"><span class="ai-k">Models disk</span><span class="mono" style="font-size:12px">${esc((catalog.roots && catalog.roots[0]) || machine.models_dir || cfg.model_dir || '—')}${machine.disk_free_gb != null ? ` · ${esc(fmtNum(machine.disk_free_gb, 0))} GB free` : ''}</span></div>
+            <div class="ai-kv"><span class="ai-k">Load</span><span>${sysInfo.load1 != null ? esc(fmtNum(sysInfo.load1, 2)) : '—'}${bench.ram_bw_gbs != null ? ` · RAM ${esc(fmtNum(bench.ram_bw_gbs, 1))} GB/s` : ''}${bench.disk_gbs != null ? ` · disk ${esc(fmtNum(bench.disk_gbs, 2))} GB/s` : ''}</span></div>
+            <div class="ai-kv"><span class="ai-k">Engine build</span><span>${esc((cfg.model && cfg.model.family) || '—')} · ${esc((cfg.model && cfg.model.backend) || '—')}${health.arch ? ' · arch ' + esc(health.arch) : ''}</span></div>
+          </div>
+        </section>
+      </div>
+      <section class="card" style="margin-bottom:14px">
+        <div class="card-head" style="padding-bottom:14px"><div><div class="card-title">Installed models</div><div class="card-sub">Complete models on this disk · switching restarts the Colibri gateway on the chosen model</div></div><span class="badge gray">${installed.length}</span></div>
+        ${installedHtml}
+      </section>
+      <section class="card" style="margin-bottom:14px">
+        <div class="card-head" style="padding-bottom:14px"><div><div class="card-title">Catalog</div><div class="card-sub">Models Colibri can download and run on this machine, with estimated speed per tier</div></div><span class="badge gray">${catalogRows.length}</span></div>
+        ${catalogHtml}
+      </section>
+      <section class="card" style="margin-bottom:14px">
+        <div class="card-head" style="padding-bottom:14px"><div><div class="card-title">Jobs</div><div class="card-sub">Downloads and model switches · auto-refreshing</div></div><span class="badge ${jobs.some(aiJobActive) ? 'blue' : 'gray'}">${jobs.length}</span></div>
+        <div class="card-body" style="padding-top:10px">${jobsHtml}</div>
+      </section>`;
+
+    v.onclick = async (e) => {
+      const el = e.target.closest('[data-ai-action]');
+      if (!el) return;
+      const action = el.dataset.aiAction;
+      if (action === 'use') {
+        const path = el.dataset.path || '';
+        const tier = el.dataset.tier || null;
+        const label = path.split('/').filter(Boolean).pop() || path;
+        const ok = await confirmDialog({
+          title: `Switch Colibri to "${label}"?`,
+          message: `Colibri restarts its gateway on ${label}${tier ? ' (' + tier.toUpperCase() + ' tier)' : ''}. In-flight requests are interrupted and the model reloads.`,
+          confirmLabel: 'Switch model',
+        });
+        if (!ok) return;
+        setBtnBusy(el, true);
+        try {
+          await api('/ai/models/use', { method: 'POST', body: { path, tier } });
+          toast('Model switch requested', 'success');
+          await viewAI(true);
+        } catch (err) { toast(err.message, 'error'); setBtnBusy(el, false); }
+        return;
+      }
+      if (action === 'download') {
+        const id = el.dataset.id || '';
+        const row = (catalogRows || []).find((r) => r.id === id) || { name: id };
+        const ok = await confirmDialog({
+          title: `Download "${row.name || id}"?`,
+          message: 'Colibri downloads the model weights from Hugging Face into its models folder. Resume is supported and progress appears under Jobs.',
+          confirmLabel: 'Start download',
+        });
+        if (!ok) return;
+        setBtnBusy(el, true);
+        try {
+          await api('/ai/models/download', { method: 'POST', body: { id } });
+          toast(`Download queued for ${row.name || id}`, 'success');
+          await viewAI(true);
+        } catch (err) { toast(err.message, 'error'); setBtnBusy(el, false); }
+        return;
+      }
+      if (action === 'cancel') {
+        const job = el.dataset.job || '';
+        setBtnBusy(el, true);
+        try {
+          await api(`/ai/models/jobs/${encodeURIComponent(job)}/cancel`, { method: 'POST' });
+          toast('Job cancel requested', 'success');
+          await viewAI(true);
+        } catch (err) { toast(err.message, 'error'); setBtnBusy(el, false); }
+        return;
+      }
+      if (action === 'measure') {
+        setBtnBusy(el, true);
+        toast('Measuring this machine…', 'info', 2200);
+        try {
+          await api('/ai/measure', { method: 'POST' });
+          toast('Machine benchmark updated', 'success');
+          await viewAI(true);
+        } catch (err) { toast(err.message, 'error', 6000); setBtnBusy(el, false); }
+        return;
+      }
+      if (action === 'register') {
+        setBtnBusy(el, true);
+        try {
+          await api('/ai/register', { method: 'POST' });
+          toast('Colibri registered as an AI service', 'success');
+          await viewAI(true);
+        } catch (err) { toast(err.message, 'error'); setBtnBusy(el, false); }
+        return;
+      }
+      if (action === 'engine') {
+        const op = el.dataset.op || 'restart';
+        if (op !== 'start') {
+          const ok = await confirmDialog({
+            title: `${op === 'stop' ? 'Stop' : 'Restart'} the Colibri engine?`,
+            message: op === 'stop'
+              ? 'Colibri stops its gateway and unloads the model. The AI service health check will pause until it is started again.'
+              : 'Colibri restarts its gateway and reloads the active model. In-flight requests are interrupted.',
+            confirmLabel: `${op === 'stop' ? 'Stop' : 'Restart'} engine`,
+            danger: op === 'stop',
+          });
+          if (!ok) return;
+        }
+        setBtnBusy(el, true);
+        toast(`${op === 'stop' ? 'Stopping' : 'Starting'} Colibri…`, 'info', 2400);
+        try {
+          await api('/ai/engine/action', { method: 'POST', body: { action: op } });
+          toast(`Colibri engine ${op}${op === 'stop' ? 'ped' : 'ed'}`, 'success');
+          await viewAI(true);
+        } catch (err) { toast(err.message, 'error', 7000); setBtnBusy(el, false); }
+      }
+    };
+    v.oninput = null; v.onchange = null; v.onsubmit = null;
+  }
+
+  // ---------------------------------------------------------------------------
   // Register routes
   // ---------------------------------------------------------------------------
 
@@ -4435,6 +4765,7 @@
   routes.services = { title: 'Services', view: viewServices, tick: () => viewServices(true), interval: 6000 };
   routes.discovery = { title: 'Discovery & Create', view: viewDiscovery };
   routes.storage = { title: 'Storage', view: viewStorage };
+  routes.ai = { title: 'AI models', view: viewAI, tick: () => viewAI(true), interval: 5000 };
   routes.health = { title: 'Health & alerts', view: viewHealth, tick: () => viewHealth(true), interval: 8000 };
   routes.scheduler = { title: 'Scheduler & backups', view: viewScheduler, tick: () => viewScheduler(true), interval: 10000 };
   routes.secrets = { title: 'Secrets', view: viewSecrets };

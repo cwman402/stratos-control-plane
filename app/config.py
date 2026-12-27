@@ -6,7 +6,7 @@ import secrets
 from pathlib import Path
 
 APP_NAME = "Stratos"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 WEB_DIR = BASE_DIR / "web"

@@ -1051,6 +1051,7 @@
       { group: 'Navigate', label: 'Services & gateway', icon: 'globe', run: () => S.go('services') },
       { group: 'Navigate', label: 'Discovery & Create', icon: 'search', hint: 'Scan this OS and launch what it has', run: () => S.go('discovery') },
       { group: 'Navigate', label: 'Storage volumes', icon: 'hard-drive', run: () => S.go('storage') },
+      { group: 'Navigate', label: 'AI models (Colibri)', icon: 'cpu', hint: 'Local LLM runtime, catalog & downloads', run: () => S.go('ai') },
       { group: 'Navigate', label: 'Health checks & alerts', icon: 'shield-check', run: () => S.go('health') },
       { group: 'Navigate', label: 'Scheduler & backups', icon: 'clock', run: () => S.go('scheduler') },
       { group: 'Navigate', label: 'Secrets vault', icon: 'key-round', run: () => S.go('secrets') },
@@ -1165,6 +1166,8 @@
           <a class="nav-item" data-route="services" href="#/services">${icon('globe')}<span>Services</span><span class="nav-count" id="nav-count-services">0</span></a>
           <a class="nav-item" data-route="discovery" href="#/discovery">${icon('search')}<span>Discovery &amp; Create</span></a>
           <a class="nav-item" data-route="storage" href="#/storage">${icon('hard-drive')}<span>Storage</span></a>
+          <div class="nav-label">AI</div>
+          <a class="nav-item" data-route="ai" href="#/ai">${icon('cpu')}<span>AI models</span><span class="nav-dot" id="nav-dot-ai"></span></a>
           <div class="nav-label">Operations</div>
           <a class="nav-item" data-route="health" href="#/health">${icon('shield-check')}<span>Health &amp; alerts</span></a>
           <a class="nav-item" data-route="scheduler" href="#/scheduler">${icon('clock')}<span>Scheduler &amp; backups</span></a>
@@ -1184,7 +1187,7 @@
             <div class="gateway-card-top"><span class="dot green pulse"></span>Gateway <span style="margin-left:auto;font-family:var(--mono);font-size:9.5px;color:var(--text-3);letter-spacing:.08em">LIVE</span></div>
             <div class="gateway-card-sub">One HTTP entry point for Linux &amp; Windows services at <code>/gw/&lt;subsystem&gt;/&lt;service&gt;/</code></div>
           </div>
-          <div class="version-row"><span>Stratos v1.0.0</span><span>Local cloud</span></div>
+          <div class="version-row"><span>Stratos v1.2.0</span><span>Local cloud</span></div>
         </div>
       </aside>
       <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
@@ -1346,6 +1349,8 @@
       const node = (state.nodes && state.nodes[n]) || null;
       el.className = 'nav-dot ' + (node ? (node.online ? 'on' : 'off') : '');
     });
+    const aiDot = $('#nav-dot-ai');
+    if (aiDot) aiDot.className = 'nav-dot ' + (state.aiOnline == null ? '' : (state.aiOnline ? 'on' : 'off'));
   }
   S.syncNav = syncNav;
 

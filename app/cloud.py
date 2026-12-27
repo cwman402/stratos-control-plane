@@ -135,6 +135,16 @@ def windows_host_ip() -> str:
     return ip
 
 
+def _tcp_up(host: str, port: int, timeout: float = 0.35) -> bool:
+    if not port:
+        return False
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def _port_reserved(port: int) -> bool:
     row = db.q1("SELECT 1 AS x FROM instances WHERE host_port = ? UNION SELECT 1 AS x FROM services WHERE host_port = ? LIMIT 1", (port, port))
     return row is not None
@@ -905,6 +915,22 @@ def _refresh_statuses() -> None:
                                      (detail, now, r["id"]))
         except CloudError:
             pass
+    # Host services (e.g. Colibri): status follows a local TCP listener on the configured port.
+    host_rows = db.q("SELECT id, host_port, status, desired_state FROM instances WHERE node = 'linux' AND kind = 'host'")
+    if host_rows:
+        now = db.utcnow()
+        for r in host_rows:
+            if r["status"] == "stopped":
+                continue
+            port = int(r["host_port"] or 0)
+            up = _tcp_up("127.0.0.1", port)
+            if up and r["status"] != "running":
+                with db.tx() as conn:
+                    conn.execute("UPDATE instances SET status = 'running', status_detail = NULL, updated_at = ? WHERE id = ?", (now, r["id"]))
+            elif not up and r["status"] == "running":
+                with db.tx() as conn:
+                    conn.execute("UPDATE instances SET status = 'exited', status_detail = ?, updated_at = ? WHERE id = ?",
+                                 (f"No process listening on port {port}", now, r["id"]))
     # Windows processes
     win_rows = db.q("SELECT id, pid, status FROM instances WHERE node = 'windows' AND status = 'running'")
     if win_rows:
@@ -1264,7 +1290,30 @@ def instance_action(iid: str, action: str, actor: str = "admin") -> dict:
             conn.execute("UPDATE instances SET desired_state = ?, updated_at = ? WHERE id = ?",
                          ("stopped" if action == "stop" else "running", now, iid))
         try:
-            if node == "linux":
+            if row["kind"] == "host":
+                from . import colibri  # local import avoids a module cycle
+                if action == "stop":
+                    try:
+                        colibri.engine_action("stop")
+                    except colibri.ColibriError as exc:
+                        raise CloudError(exc.message, exc.status) from exc
+                    with db.tx() as conn:
+                        conn.execute("UPDATE instances SET status = 'stopped', status_detail = NULL, updated_at = ? WHERE id = ?", (now, iid))
+                        if svc_id:
+                            conn.execute("UPDATE services SET checks_json = '{}' WHERE id = ?", (svc_id,))
+                            conn.execute("UPDATE health_checks SET last_status = 'paused', last_detail = 'Instance stopped — monitoring paused', consecutive_failures = 0, last_checked_at = ?, updated_at = ? WHERE service_id = ?", (now, now, svc_id))
+                else:
+                    try:
+                        colibri.engine_action("restart" if action == "restart" else "start")
+                    except colibri.ColibriError as exc:
+                        with db.tx() as conn:
+                            conn.execute("UPDATE instances SET status = 'exited', status_detail = ?, updated_at = ? WHERE id = ?", (exc.message[:400], now, iid))
+                        raise CloudError(exc.message, exc.status) from exc
+                    with db.tx() as conn:
+                        conn.execute("UPDATE instances SET status = 'running', status_detail = NULL, updated_at = ? WHERE id = ?", (now, iid))
+                        if svc_id:
+                            conn.execute("UPDATE health_checks SET last_status = 'pending', last_detail = 'Waiting for first probe', consecutive_failures = 0, last_checked_at = NULL, updated_at = ? WHERE service_id = ?", (now, svc_id))
+            elif node == "linux":
                 cid = row["container_id"]
                 if not cid:
                     raise CloudError("Instance has no container", 400)
@@ -1371,6 +1420,9 @@ def delete_instance(iid: str, actor: str = "admin") -> dict:
 def instance_logs(iid: str, tail: int = 300) -> dict:
     row = _instance_row(iid)
     tail = max(1, min(int(tail), 2000))
+    if row["kind"] == "host":
+        from . import colibri  # local import avoids a module cycle
+        return {"id": iid, "logs": colibri.tail_logs(tail)[-120000:]}
     if row["node"] == "linux":
         cid = row["container_id"]
         if not cid:
