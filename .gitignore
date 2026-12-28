@@ -19,6 +19,7 @@ __pycache__/
 .ruff_cache/
 
 # Virtual environments
+.venv
 .venv/
 venv/
 env/
@@ -29,3 +30,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Local agent/tool scratch
+.headroom/

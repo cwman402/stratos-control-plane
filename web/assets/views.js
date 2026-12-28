@@ -4532,12 +4532,14 @@
       <tbody>${installed.map((r) => {
         const tiers = (r.tiers && typeof r.tiers === 'object') ? r.tiers : {};
         const use = !!r.in_use || (r.path && activePath && r.path === activePath);
-        const fits = ['gpu', 'ram'].filter((t) => tiers[t] && typeof tiers[t] === 'object' && tiers[t].fits);
+        const fits = (r.complete === false ? [] : ['gpu', 'ram']).filter((t) => tiers[t] && typeof tiers[t] === 'object' && tiers[t].fits);
         const measuredTxt = (r.measured && typeof r.measured === 'object')
           ? Object.entries(r.measured).filter(([, m]) => m && m.tok_s != null).map(([t, m]) => `${t.toUpperCase()} ${fmtNum(m.tok_s, 1)} tok/s`).join(' · ')
           : '';
         let buttons = '';
-        if (use) {
+        if (r.complete === false) {
+          buttons = `<span class="badge amber" title="Partial files only — resume the download from the catalog below">Incomplete download</span>`;
+        } else if (use) {
           buttons = `<span class="badge green"><span class="dot green pulse"></span>In use${activeTier ? ' · ' + esc(activeTier.toUpperCase()) : ''}</span>`;
         } else if (catalog.can_switch) {
           buttons = (fits.length ? fits : ['']).map((t) => `<button type="button" class="btn btn-secondary btn-sm" data-ai-action="use" data-path="${esc(r.path)}" data-tier="${t}" title="Restart Colibri on this model${t ? ' (' + t.toUpperCase() + ' tier)' : ''}">${icon('play')}Use${t ? ' ' + t.toUpperCase() : ''}</button>`).join(' ');
@@ -4566,7 +4568,8 @@
           action = isActive ? '<span class="badge green">In use</span>'
             : (catalog.can_switch ? `<button type="button" class="btn btn-secondary btn-sm" data-ai-action="use" data-path="${esc(inst)}" data-tier="${fitTier}">${icon('play')}Use${fitTier ? ' ' + fitTier.toUpperCase() : ''}</button>` : '<span class="badge blue">Downloaded</span>');
         } else {
-          action = `<button type="button" class="btn btn-secondary btn-sm" data-ai-action="download" data-id="${esc(r.id)}">${icon('download')}Download</button>`;
+          const resume = !!r.partial;
+          action = `<button type="button" class="btn btn-secondary btn-sm" data-ai-action="download" data-id="${esc(r.id)}" title="${resume ? esc('Resume from ' + r.partial) : ''}">${icon(resume ? 'rotate-cw' : 'download')}${resume ? 'Resume download' : 'Download'}</button>`;
         }
         return `<tr>
           <td><div class="cell-stack"><div class="cell-main">${esc(r.name || r.id)}</div><div class="cell-sub">${esc(truncate(r.summary || r.repo || '', 96))}</div></div></td>
