@@ -1,7 +1,8 @@
 # Stratos — Infrastructure Control Plane
 
 [![CI](https://github.com/cwman402/stratos-control-plane/actions/workflows/ci.yml/badge.svg)](https://github.com/cwman402/stratos-control-plane/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
+[![Commercial license available](https://img.shields.io/badge/Commercial%20license-available-orange.svg)](LICENSING.md)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
 
 **One web interface for total control of your Linux and Windows machines, with services wired between them and AWS-style sub-systems you can create in seconds.**
@@ -409,3 +410,14 @@ Stratos is designed as a **single-operator, full-control local admin tool**. It 
 - **Docker group caveat** and **single admin account** as above.
 
 Built for this machine: Ubuntu 24.04.5 LTS on WSL2 (Docker 29.10, Python 3.12) + Windows 11 (Build 26300, PowerShell 5.1).
+
+---
+
+## License
+
+Stratos is **source-available** under the [PolyForm Noncommercial License 1.0.0](LICENSE):
+
+- **Free** for personal use, hobby projects, study, evaluation, and noncommercial organizations (charities, schools, public research, government, etc.).
+- **Commercial use requires a paid license** — for example running Stratos in a company, hosting client workloads, white-labeling, reselling, or bundling it in a product.
+
+See [LICENSING.md](LICENSING.md) for the plain-language summary and commercial contact details. Releases up to and including **v1.2.0** were published under the MIT License and remain MIT for anyone who obtained them; later versions are covered by the PolyForm Noncommercial License.
